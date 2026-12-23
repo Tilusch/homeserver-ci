@@ -3,7 +3,7 @@
 ## Before editing
 
 - State the expected behavior, how to verify it and which rendered resources could change. Include a failing case for a bug fix.
-- Review the affected consumers, workflow commands, tests and mise configuration before execution. Work on a fresh `codex/`, `claude/` or `agent/` branch from `main`.
+- Review the affected consumers, workflow commands, tests and mise configuration before execution. Create a fresh branch from `main` using GitVersion naming conventions (e.g. `feature/<name>` or `hotfix/<name>`).
 - Prefer maintained tools and their native settings. Explain new custom code and cover both success and failure cases.
 - Keep the shared action read-only. Agents and sandboxes get no credentials, cluster access or access to Secrets. Preserve report redaction and keep the write permission for comments in the separate report workflow.
 
