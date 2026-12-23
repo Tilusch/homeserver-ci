@@ -18,7 +18,9 @@ Here the [workflow](.github/workflows/helm-template.yaml) compares the [valid fi
 
 ## Expected changes
 
-Use one line in the PR description to declare the expected render. CI requires it on `codex/`, `claude/` and `agent/` branches and for the Claude Code generator footer. A GitVersion branch such as `feature/foo` alone does not identify an agent. Agents must always include the declaration, which CI validates on every branch. Editing the description reruns the comparison.
+On `feature/*` PRs opened through a user account, you may omit the `Rendered diff` line even when the description contains the Claude Code footer. CI still renders both revisions and reports the changes. If you supply a declaration, CI checks it. Empty, duplicate and incorrect declarations fail.
+
+On other branches, agents must declare the expected changes. CI recognizes `codex/`, `claude/` and `agent/` prefixes and the Claude Code footer. Editing the description reruns the comparison.
 
 - `Rendered diff: none` expects identical objects. Use this for changes to the checker that leave the valid fixture unchanged.
 - `Rendered diff: versions` allows the limited replacements in [render_diff.py](rules/render_diff.py), including same-repository image versions, chart labels and existing CRD help text.

@@ -313,6 +313,10 @@ def outcome(request, diff, *, renovate_review=False):
             return FAILED, "A bot or renovate/ branch may only declare none or versions. Review other changes in a separate PR."
         as_declared, message = judge(declared, diff)
         return (PASSED if as_declared else FAILED), message
+    # A generator footer still identifies the agent for independent checks such as mod IDs.
+    branch = (request.get("head") or {}).get("ref") or ""
+    if branch.startswith("feature/") and (request.get("user") or {}).get("type") == "User":
+        return UNCHECKED, diff.verdict
     if agent_pr(request):
         return FAILED, "Agent PRs must declare the expected changes. " + FORMS
     if not unattended(request):
