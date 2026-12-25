@@ -61,9 +61,12 @@ class SourcePolicies(unittest.TestCase):
             (root / "templates").mkdir()
             (root / "templates/web.yaml").write_text("{{ if .Values.label }}\nname: a\n{{ else }}\nname: b\n{{ end }}")
             (root / "Chart.yaml").write_text("name: demo\n")
-            (root / "values.yaml").touch()  # In CI every file is tracked.
-            subprocess.run(["git", "add", "-A"], cwd=root, check=True)
             for yaml, valid in (("resources:\n  limits:\n    cpu: 1\n", False), ("# note\nitems: [one,\n  two]\n", True), ("x: 1\nx: 2", False), ("x: {a: b}", False)):
                 (root / "values.yaml").write_text(yaml)
                 result = subprocess.run([sys.executable, check.__file__], cwd=root, capture_output=True, text=True, check=False)
                 self.assertEqual(result.returncode == 0, valid, result.stdout + result.stderr)
+                subprocess.run(["git", "add", "-A"], cwd=root, check=True)  # Only the first case is untracked.
+            (root / "values.yaml").write_text("x: 1\n")
+            (root / "templates/web.yaml").write_text("kind: Secret\n")
+            result = subprocess.run([sys.executable, check.__file__], cwd=root, capture_output=True, text=True, check=False)
+            self.assertNotEqual(result.returncode, 0, result.stdout)

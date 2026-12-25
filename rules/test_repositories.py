@@ -121,11 +121,13 @@ class Repositories(unittest.TestCase):
                 "/ConfigMap monitoring~1grafana/data/datasources.yaml": "datasources: []",
                 "/ConfigMap monitoring~1grafana/data/grafana.ini":
                     MONITORING["ConfigMap monitoring/grafana"]["data"]["grafana.ini"] + "[auth.anonymous]\nenabled = true\n",
-                "/Deployment monitoring~1grafana/spec/template/spec/containers/0/env/0/name": "GF_AUTH_ANONYMOUS_ENABLED"}),
+                "/Deployment monitoring~1grafana/spec/template/spec/containers/0/env/0/name": "GF_AUTH_ANONYMOUS_ENABLED",
+                "/Deployment monitoring~1grafana/spec/template/spec/volumes": [{"persistentVolumeClaim": {}}]}),
             ("games", games(), {
                 "/ConfigMap -~1vintage-story-config/data/mods.json": "[]", "/Deployment -~1game/spec/strategy": {}, "/Deployment -~1game/spec/replicas": 2,
                 "/Deployment -~1game/spec/strategy/type": "RollingUpdate", "/PersistentVolumeClaim -~1world/metadata": {},
-                "/PersistentVolumeClaim -~1world/metadata/annotations/argocd.argoproj.io~1sync-options": "Delete=false"}),
+                "/PersistentVolumeClaim -~1world/metadata/annotations/argocd.argoproj.io~1sync-options": "Delete=false",
+                "/PersistentVolumeClaim -~1world/metadata/annotations": {"argocd.argoproj.io/sync-options": "Prune=false"}}),
             *(("dex", dex(), {"/Secret dex~1dex": dex(**change)["Secret dex/dex"]}) for change in (
                 {"issuer": "https://other"}, {"enablePasswordDB": True}, {"staticPasswords": [{"email": "a@example.org"}]},
                 {"connectors": [github(integrations.ORG, callback="https://other")]}, {"connectors": [github()]},

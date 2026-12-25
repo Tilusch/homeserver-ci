@@ -56,12 +56,12 @@ compare() {
     || comparison_failed "Could not check out base commit $BASE_SHA."
   # Use the command from the base, so a pull request cannot hide objects from both sides.
   local file=.github/workflows/helm-template.yaml command
-  command=$(yq -er "$checks.render" "$base/$file" 2> /dev/null) || command=$RENDER
+  command=$(yq -er "$checks.render" "$base/$file" 2> /dev/null) || command=false
   if ! (cd "$base" && bash -euo pipefail -c "$command") > "$work/base.yaml" 2> /dev/null; then
     # A pull request may repair a command that no longer runs at the base.
     (cd "$base" && bash -euo pipefail -c "$RENDER") > "$work/base.yaml" 2> /dev/null \
       || comparison_failed "The base commit $BASE_SHA does not render. Run the render command at that commit."
-    echo "::warning title=Rendered manifests::The render command of the base fails. Both sides use the command from this pull request, so review the workflow change by hand."
+    echo "::warning title=Rendered manifests::The render command of the base fails or is missing. Both sides use the command from this pull request, so review any workflow change by hand."
   fi
   python3 -B "$here/render_diff.py" --comment "$comment" "$work/base.yaml" "$work/head.yaml" 2> /dev/null
   local code=$?

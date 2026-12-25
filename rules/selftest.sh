@@ -70,6 +70,7 @@ declared() {
 }
 expect "a change that was declared as none fails" 1 "declared none, but 1 changed" declared none
 expect "the declared change passes" 0 "as declared (Deployment web)" declared "Deployment web"
+expect "a base without the render command gives a warning" 0 "fails or is missing" declared "Deployment web"
 
 incomplete() {
   RENDER="printf 'apiVersion: v1\\nkind: ConfigMap\\nmetadata:\\n  name: web\\n'" bash "$here/verify.sh" ci
@@ -84,13 +85,16 @@ commit_workflow() {
   git -C "$repository" -c user.name=selftest -c user.email=selftest@example.com commit --quiet -m "render: $1"
 }
 change_render() {
-  (cd "$repository" && BASE_SHA="$(git rev-parse HEAD)" EXPECTED_DIFF=none RENDER="$1" bash "$here/verify.sh" --without-integrations)
+  (cd "$repository" && BASE_SHA="$(git rev-parse HEAD)" EXPECTED_DIFF=none GITHUB_STEP_SUMMARY=/dev/stdout \
+    RENDER="$1" bash "$here/verify.sh" --without-integrations)
 }
 commit_workflow "cat app.yaml"
 expect "a pull request cannot hide an object with its own render command" 1 "Removed: .Deployment -/web" \
   change_render "yq 'select(.kind != \"Deployment\")' app.yaml"
 sed -i.bak 's/cat app.yaml/cat  app.yaml/' "$workflow"
 expect "a changed render command asks for a manual review" 0 "Review the workflow by hand" change_render "cat  app.yaml"
+sed -i.bak 's/cat  app/cat app/; s/with: {/with: {prepare: "true", /' "$workflow"
+expect "a changed prepare command asks for a manual review" 0 "[*][*]Review the workflow by hand" change_render "cat app.yaml"
 commit_workflow "false"
 expect "a pull request can repair a render command that fails at the base" 0 "render command of the base fails" \
   change_render "cat app.yaml"

@@ -13,7 +13,7 @@ Read [AGENTS.md](AGENTS.md) before making changes. The `template` job uses [the 
 | Render and compare | The PR and its exact base are rendered, each with the render command from its own workflow. Reports compare Kubernetes objects and redact Secret contents. They ask for a manual review when a PR changes its own `prepare` or `render` commands. |
 | Schema validation | kubeconform checks built-in resources and custom resources using the rendered CRDs or public schemas. Missing schemas and incomplete reports fail. |
 | Integration checks | [integrations.py](rules/integrations.py) checks repository-specific expectations, including application paths, sign-in callbacks, Prometheus discovery, issuers and game mods. |
-| Protected settings | [integrations.py](rules/integrations.py) also rejects changes that lose data or open access, whatever the PR declares. Dex signs in only members of the GitHub organization, without local passwords. Argo CD requires a sign-in and gives other logins at most `role:readonly`. Grafana has no anonymous access. A Deployment with a PersistentVolumeClaim uses `Recreate` and one replica. Game volumes keep `Prune=false,Delete=false` and the games ApplicationSet keeps `preserveResourcesOnDeletion`. |
+| Protected settings | [integrations.py](rules/integrations.py) also rejects these mistakes, whatever the PR declares. Dex signs in only members of the GitHub organization, without local passwords. Argo CD requires a sign-in and its `policy.default` is at most `role:readonly`. Grafana has no anonymous access in `grafana.ini` or `env`. A Deployment with a PersistentVolumeClaim uses `Recreate` and one replica. Game volumes keep `Prune=false,Delete=false` and the games ApplicationSet keeps `preserveResourcesOnDeletion`. Other ways to open access, such as `policy.csv`, extra flags or `envFrom`, only appear in the report. |
 
 Here the [workflow](.github/workflows/helm-template.yaml) compares the [valid fixture](rules/fixtures/valid.yaml) at both revisions. It contains a Widget CRD, a Widget and a Deployment. Their presence is checked explicitly. Python tests and [end-to-end checks](rules/selftest.sh) exercise failures including unknown fields, unavailable schemas, bad base revisions, a render command that hides objects and a synthetic token removed from the latest commit but present in history. Consumer PRs render their actual workloads.
 
@@ -66,8 +66,8 @@ checker=$(mktemp -d)
   git init -q "$checker"
   git -C "$checker" fetch --depth=1 https://github.com/Tilusch/homeserver-ci.git "${action##*@}"
   git -C "$checker" checkout -q --detach FETCH_HEAD
+  echo "checker=$checker"
 )
-echo "checker=$checker"
 ```
 
 Coding agents often start a new shell for each command. Repeat the printed line there. Review the checkout, the workflow's `prepare` and `render` commands and any project tests before trusting them. Use a disposable environment for unfamiliar branches. Run the following from the root of the repository under test.
@@ -82,7 +82,7 @@ The task reads the same workflow commands as CI. It also runs the Python suite a
 
 ## Smoke test
 
-The [smoke workflow](.github/workflows/smoke.yaml) requests the four public HTTPS hosts every six hours, without credentials. A failed run means that a service is down or answers with the wrong content. GitHub sends the mail to the person who last changed or re-enabled the schedule. Run it after a rollout from **Actions → Smoke test → Run workflow** or locally with `mise -C rules run --locked smoke`.
+The [smoke workflow](.github/workflows/smoke.yaml) requests the four public HTTPS hosts every six hours and in pull requests that change it, without credentials. A failed run means that a service is down or answers with the wrong content. GitHub sends the mail to the person who last changed or re-enabled the schedule. Run it after a rollout from **Actions → Smoke test → Run workflow** or locally with `mise -C rules run --locked smoke`.
 
 ## Renovate lookup
 

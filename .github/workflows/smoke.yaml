@@ -1,5 +1,10 @@
 name: Smoke test
 on:
+  pull_request:
+    paths:
+      - '.github/workflows/smoke.yaml'
+      - 'rules/mise.*'
+      - 'rules/smoke/**'
   schedule:
     - cron: '23 */6 * * *'
   workflow_dispatch:
@@ -7,7 +12,8 @@ permissions:
   contents: read
 jobs:
   smoke:
-    runs-on: ubuntu-latest
+    # The hurl build needs libxml2.so.2, which Ubuntu 26.04 no longer has.
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
