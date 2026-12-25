@@ -1,8 +1,13 @@
+import json
+import os
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 
 import yaml
 
+import renovate_lookup
 from renovate_lookup import failures
 
 
@@ -44,3 +49,11 @@ class RenovateLookup(unittest.TestCase):
         packages["github-actions"][0]["deps"] = [installer]
         del packages["mise"]
         self.assertIn("helm", next(failures(packages, ["helm"])))
+
+    def test_the_command_fails_without_a_usable_report(self):
+        good = {"helmv3": [{"packageFile": "Chart.yaml", "deps": [{"depName": "dex", "currentVersion": "1"}]}]}
+        for record, valid in (({"msg": "started"}, False), ({"report": {"repositories": {"local": {"packageFiles": {}}}}}, False),
+                              ({"report": {"repositories": {"local": {"packageFiles": good}}}}, True)):
+            result = subprocess.run([sys.executable, renovate_lookup.__file__], input=json.dumps(record), text=True, check=False,
+                                    capture_output=True, env={**os.environ, "GITHUB_REPOSITORY": "Tilusch/homeserver-dex"})
+            self.assertEqual(result.returncode == 0, valid, result.stdout + result.stderr)
