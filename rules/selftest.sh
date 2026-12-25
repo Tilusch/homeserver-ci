@@ -32,6 +32,12 @@ expect "a field that does not exist in a custom resource fails" 1 "Widget one" r
 expect "an empty render fails validation" 1 "No rendered objects" render "d"
 expect "a missing repository name fails instead of skipping the integration checks" 1 "Pass the repository name" bash "$here/verify.sh"
 
+offline() {
+  HTTPS_PROXY=http://127.0.0.1:9 RENDER="yq 'select(.kind != \"Deployment\")' '$here/fixtures/valid.yaml'" \
+    bash "$here/verify.sh" --without-integrations
+}
+expect "a custom resource with its CRD needs no online schema" 0 "1 valid, 0 invalid" offline
+
 missing_schema() {
   RENDER="printf 'apiVersion: selftest.example/v1\\nkind: Unregistered\\nmetadata:\\n  name: example\\n'" bash "$here/verify.sh" --without-integrations
 }

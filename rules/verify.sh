@@ -84,9 +84,10 @@ validate() {
   python3 -B "$here/schema_check.py" crds "$work/head.yaml" "$schemas" 2> /dev/null \
     || fail "Schema validation" "the CRDs in the rendered manifests could not be turned into schemas."
   local status=0
+  # The rendered CRDs come first, so their resources need no download that could fail.
   kubeconform -strict -verbose -output json -skip CustomResourceDefinition \
-    -schema-location default \
     -schema-location "$schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" \
+    -schema-location default \
     -schema-location "$catalog" \
     "$work/head.yaml" > "$work/schema.json" 2> /dev/null || status=$?
   python3 -B "$here/schema_check.py" report "$work/schema.json" "$work/head.yaml" \
