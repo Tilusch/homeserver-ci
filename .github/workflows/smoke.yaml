@@ -1,0 +1,30 @@
+name: Smoke test
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/smoke.yaml'
+      - 'rules/mise.*'
+      - 'rules/smoke/**'
+  schedule:
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    # The hurl build needs libxml2.so.2, which Ubuntu 26.04 no longer has.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: "v2026.12.15"
+          sha256: 4c77424757584f22625ded67881298f1a7131da2284ad60aab6b765f24c96b2d
+          working_directory: rules
+          install_args: --locked
+          cache: false
+      - name: Check the public HTTPS services
+        run: mise -C rules run --locked smoke

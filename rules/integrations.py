@@ -19,6 +19,7 @@ CHARTS = {
     "website": ("cv", "chart"),
 }
 ISSUERS = {"letsencrypt-prod": "acme-v02", "letsencrypt-staging": "acme-staging-v02"}
+ORG = "jonesextra"
 DEX = "https://dex.tilheini.ch"
 ARGO = "https://argocd.tilheini.ch"
 GRAFANA = "https://grafana.tilheini.ch"
@@ -52,6 +53,20 @@ def applications(docs):
             and source["path"] == "charts/{{.path.basename}}"
             and source["helm"]["valueFiles"] == ["../../games/{{.path.basename}}/values.yaml"],
             "games must pair each games/<name>/values.yaml with charts/<name> on main")
+    require((games.get("syncPolicy") or {}).get("preserveResourcesOnDeletion") is True,
+            "the games ApplicationSet must keep worlds when a game folder disappears (preserveResourcesOnDeletion)")
+
+
+def argocd_access(docs):
+    cm = docs["ConfigMap argocd/argocd-cm"]["data"]
+    oidc = yaml.safe_load(cm["oidc.config"])
+    require(cm["url"] == ARGO and oidc["clientID"] == "argocd" and oidc["issuer"] == DEX,
+            "Argo CD sign-in must match the Dex issuer and client")
+    require(cm.get("users.anonymous.enabled") != "true"
+            and docs["ConfigMap argocd/argocd-cmd-params-cm"]["data"].get("server.disable.auth") != "true",
+            "Argo CD must require a sign-in")
+    require(docs["ConfigMap argocd/argocd-rbac-cm"]["data"].get("policy.default") in (None, "", "role:readonly"),
+            "Argo CD must not give more than role:readonly to everyone who signs in")
 
 
 def dex(docs):
@@ -62,6 +77,11 @@ def dex(docs):
             "Dex clients and callbacks must match Argo CD, its CLI and Grafana")
     require(any(c["type"] == "github" and c["config"]["redirectURI"] == DEX + "/callback"
                 for c in config["connectors"]), "GitHub sign-in must return to the Dex callback")
+    # The report redacts this Secret, so it cannot show a lost restriction.
+    require(all(c["type"] == "github" and [org["name"] for org in c["config"].get("orgs") or []] == [ORG]
+                for c in config["connectors"])
+            and not config.get("enablePasswordDB") and not config.get("staticPasswords"),
+            f"Dex may only sign in members of the GitHub organization {ORG}")
 
 
 def monitoring(docs):
@@ -86,6 +106,27 @@ def monitoring(docs):
     require(ini["server"]["root_url"] == GRAFANA and auth.getboolean("enabled") and auth["client_id"] == "grafana"
             and auth["auth_url"] == DEX + "/auth" and auth["token_url"] == DEX + "/token"
             and auth["api_url"] == DEX + "/userinfo", "Grafana OAuth must match the Dex client and endpoints")
+    # Environment variables override grafana.ini.
+    variables = {variable["name"] for obj in docs.values() if obj["kind"] == "Deployment"
+                 for container in obj["spec"]["template"]["spec"]["containers"] for variable in container.get("env") or []}
+    require(not ini.getboolean("auth.anonymous", "enabled", fallback=False) and "GF_AUTH_ANONYMOUS_ENABLED" not in variables,
+            "Grafana must not allow anonymous access")
+
+
+def volumes(docs):
+    for name, obj in docs.items():
+        if obj["kind"] == "Deployment" and any(
+                "persistentVolumeClaim" in volume for volume in obj["spec"]["template"]["spec"].get("volumes") or []):
+            require((obj["spec"].get("strategy") or {}).get("type") == "Recreate" and obj["spec"].get("replicas", 1) in (0, 1),
+                    f"{name} mounts a PersistentVolumeClaim and must use the Recreate strategy with one replica")
+
+
+def worlds(docs):
+    for name, obj in docs.items():
+        if obj["kind"] == "PersistentVolumeClaim":
+            options = (obj["metadata"].get("annotations") or {}).get("argocd.argoproj.io/sync-options", "").split(",")
+            require({"Prune=false", "Delete=false"} <= set(options),
+                    f"{name} holds a world and needs the sync options Prune=false,Delete=false")
 
 
 def mods(docs):
@@ -116,7 +157,9 @@ def check(repo, docs, base):
         expected = {"CustomResourceDefinition -/widgets.selftest.example", "Widget -/one", "Deployment -/web"}
         require(set(docs) == expected, "the CI fixture must include exactly the Widget CRD, Widget and Deployment")
         return
+    volumes(docs)
     if repo == "games":
+        worlds(docs)
         require(Path("games").is_dir(), "missing games directory for the ApplicationSet")
         for game in Path("games").glob("*/"):
             require((game / "values.yaml").is_file() and Path("charts", game.name, "Chart.yaml").is_file(),
@@ -145,10 +188,7 @@ def check(repo, docs, base):
     require(production, f"missing Ingress for {host}")
     if repo == "argocd":
         applications(docs)
-        cm = docs["ConfigMap argocd/argocd-cm"]["data"]
-        oidc = yaml.safe_load(cm["oidc.config"])
-        require(cm["url"] == ARGO and oidc["clientID"] == "argocd" and oidc["issuer"] == DEX,
-                "Argo CD sign-in must match the Dex issuer and client")
+        argocd_access(docs)
     elif repo == "monitoring":
         monitoring(docs)
     elif repo == "dex":

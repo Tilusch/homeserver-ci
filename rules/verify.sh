@@ -8,9 +8,12 @@ fail() {
   exit 1
 }
 
+repository=${1:?Pass the repository name}
+
 work="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/rules-render.XXXXXXXX")" || exit 1
 base="$work/base"
 schemas="$work/schemas"
+checks='.jobs.template.steps[] | select(.id == "checks") | .with'
 catalog='https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
 
 cleanup() {
@@ -51,10 +54,22 @@ compare() {
   fi
   git worktree add --quiet --detach "$base" "$BASE_SHA" 2> /dev/null \
     || comparison_failed "Could not check out base commit $BASE_SHA."
-  (cd "$base" && bash -euo pipefail -c "$RENDER") > "$work/base.yaml" 2> /dev/null \
-    || comparison_failed "The base commit $BASE_SHA does not render. Run the render command at that commit."
+  # Use the command from the base, so a pull request cannot hide objects from both sides.
+  local file=.github/workflows/helm-template.yaml command
+  command=$(yq -er "$checks.render" "$base/$file" 2> /dev/null) || command=false
+  if ! (cd "$base" && bash -euo pipefail -c "$command") > "$work/base.yaml" 2> /dev/null; then
+    # A pull request may repair a command that no longer runs at the base.
+    (cd "$base" && bash -euo pipefail -c "$RENDER") > "$work/base.yaml" 2> /dev/null \
+      || comparison_failed "The base commit $BASE_SHA does not render. Run the render command at that commit."
+    echo "::warning title=Rendered manifests::The render command of the base fails or is missing. Both sides use the command from this pull request, so review any workflow change by hand."
+  fi
   python3 -B "$here/render_diff.py" --comment "$comment" "$work/base.yaml" "$work/head.yaml" 2> /dev/null
   local code=$?
+  if [ -f "$base/$file" ] && [ "$(yq "$checks" "$base/$file")" != "$(yq "$checks" "$file")" ]; then
+    local note="Review the workflow by hand. This pull request changes the commands that prepare or render its own manifests."
+    echo "::warning title=Rendered manifests::$note"
+    printf '\n**%s**\n' "$note" | tee -a "$comment" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+  fi
   if [ "$code" -eq 3 ]; then
     return 1
   fi
@@ -69,9 +84,10 @@ validate() {
   python3 -B "$here/schema_check.py" crds "$work/head.yaml" "$schemas" 2> /dev/null \
     || fail "Schema validation" "the CRDs in the rendered manifests could not be turned into schemas."
   local status=0
+  # The rendered CRDs come first, so their resources need no download that could fail.
   kubeconform -strict -verbose -output json -skip CustomResourceDefinition \
-    -schema-location default \
     -schema-location "$schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" \
+    -schema-location default \
     -schema-location "$catalog" \
     "$work/head.yaml" > "$work/schema.json" 2> /dev/null || status=$?
   python3 -B "$here/schema_check.py" report "$work/schema.json" "$work/head.yaml" \
@@ -83,8 +99,8 @@ validate() {
 compared=$?
 (validate)
 validated=$?
-# Only the isolated schema fixtures in selftest.sh run without a repository.
-if [ "$#" -gt 0 ]; then
-  python3 -B "$here/integrations.py" "$1" "$work/head.yaml" || exit 1
+# Only the isolated fixtures in selftest.sh skip the integration checks.
+if [ "$repository" != --without-integrations ]; then
+  python3 -B "$here/integrations.py" "$repository" "$work/head.yaml" || exit 1
 fi
 [ "$compared" -eq 0 ] && [ "$validated" -eq 0 ]
