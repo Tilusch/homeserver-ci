@@ -49,6 +49,19 @@ api_url = https://dex.tilheini.ch/userinfo
             else:
                 with self.assertRaisesRegex(SystemExit, "datasource"):
                     integrations.monitoring(docs)
+        for change in ({"type": "loki"}, {"isDefault": False}, {"access": "direct"}):
+            data["datasources.yaml"] = json.dumps({"datasources": [source | change]})
+            with self.subTest(change=change), self.assertRaisesRegex(SystemExit, "datasource"):
+                integrations.monitoring(docs)
+        data["datasources.yaml"] = json.dumps({"datasources": [source, {"type": "loki", "url": "http://loki"}]})
+        integrations.monitoring(docs)
+        for line in ini.splitlines():
+            if " = " in line:
+                key = line.split(" = ")[0]
+                data["grafana.ini"] = ini.replace(line, f"{key} = {'false' if key == 'enabled' else 'other'}")
+                with self.subTest(setting=key), self.assertRaisesRegex(SystemExit, "OAuth"):
+                    integrations.monitoring(docs)
+        data["grafana.ini"] = ini
         del docs["Prometheus monitoring/prom"]
         with self.assertRaisesRegex(SystemExit, "datasource"):
             integrations.monitoring(docs)
@@ -69,5 +82,11 @@ api_url = https://dex.tilheini.ch/userinfo
             with self.assertRaisesRegex(SystemExit, "mod"):
                 integrations.mod_changes(before, after, {**agent, "body": body})
         integrations.mod_changes(before, after, {**agent, "body": "Expected mods: new, old, one"})
+        with self.assertRaisesRegex(SystemExit, "at most one"):
+            integrations.mod_changes(before, after, {**agent, "body": "Expected mods: new, old, one\nExpected mods: one"})
+        with self.assertRaisesRegex(SystemExit, "unexpected set"):
+            integrations.mod_changes(before, before, {**agent, "body": "Expected mods: one"})
+        integrations.mod_changes(before, after, {"head": {"ref": "main"}, "body": ""})
+        integrations.mod_changes(before, before, agent)
         with self.assertRaisesRegex(SystemExit, "duplicate"):
             integrations.mod_changes(before, after + [after[0]], agent)

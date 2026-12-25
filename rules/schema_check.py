@@ -95,7 +95,7 @@ def report(path, expected=None):
     if not isinstance(resources, list) or not resources or not all(isinstance(item, dict) for item in resources):
         print("::error title=Schema validation::kubeconform gave no result. Check the rendered YAML and rerun.")
         return 1
-    # kubeconform 0.7 emits a blank record for each empty YAML document between Helm templates.
+    # kubeconform emits a blank record for each empty YAML document between Helm templates.
     resources = [item for item in resources if any(item.get(k) != "" for k in ("kind", "name", "version", "status", "msg"))]
     if not resources:
         print("::error title=Schema validation::No rendered objects to validate.")

@@ -15,7 +15,7 @@ inputs:
     description: Build dependencies, run chart lint and execute any project tests before checking the sources.
     required: false
   render:
-    description: Shell commands that print the rendered manifests. They run from the root of the repository, once on the pull request and once on its base.
+    description: Shell commands that print the rendered manifests. They run from the root of the repository, on the pull request. The base uses the command from its own workflow.
     required: true
 runs:
   using: composite
