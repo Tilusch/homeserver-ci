@@ -86,6 +86,10 @@ class Repositories(unittest.TestCase):
         for chart in ("argocd", ".", "chart", "charts/vintage-story"):
             Path(chart).mkdir(parents=True, exist_ok=True)
             Path(chart, "Chart.yaml").touch()
+        # In CI the tests see the description of the current pull request.
+        self.enterContext(mock.patch.dict(os.environ))
+        for name in ("GITHUB_EVENT_PATH", "EXPECTED_MODS"):
+            os.environ.pop(name, None)
         Path("games/vintage-story").mkdir(parents=True)
         Path("games/vintage-story/values.yaml").write_text("mods: [{id: one}]")
 
@@ -133,6 +137,13 @@ class Repositories(unittest.TestCase):
             for pointer, value in breaks.items():
                 with self.subTest(repo=repo, pointer=pointer), self.assertRaises(SystemExit):
                     self.check(repo, JsonPointer(pointer).set(copy.deepcopy(docs), value, inplace=False))
+
+    def test_the_chart_stays_where_argocd_reads_it(self):
+        docs = {"Ingress website/web": ingress("https://tilheini.ch")}
+        self.check("cv", docs)
+        Path("chart/Chart.yaml").unlink()
+        with self.assertRaisesRegex(SystemExit, "chart path"):
+            self.check("cv", docs)
 
     def test_a_game_needs_its_values_and_its_chart(self):
         for file in ("games/vintage-story/values.yaml", "charts/vintage-story/Chart.yaml"):

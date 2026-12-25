@@ -8,6 +8,8 @@ fail() {
   exit 1
 }
 
+repository=${1:?Pass the repository name}
+
 work="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/rules-render.XXXXXXXX")" || exit 1
 base="$work/base"
 schemas="$work/schemas"
@@ -96,8 +98,8 @@ validate() {
 compared=$?
 (validate)
 validated=$?
-# Only the isolated schema fixtures in selftest.sh run without a repository.
-if [ "$#" -gt 0 ]; then
-  python3 -B "$here/integrations.py" "$1" "$work/head.yaml" || exit 1
+# Only the isolated fixtures in selftest.sh skip the integration checks.
+if [ "$repository" != --without-integrations ]; then
+  python3 -B "$here/integrations.py" "$repository" "$work/head.yaml" || exit 1
 fi
 [ "$compared" -eq 0 ] && [ "$validated" -eq 0 ]

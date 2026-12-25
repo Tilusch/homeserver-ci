@@ -22,15 +22,18 @@ expect() {
 }
 
 render() {
-  RENDER="sed '$1' '$here/fixtures/valid.yaml'" bash "$here/verify.sh"
+  RENDER="sed '$1' '$here/fixtures/valid.yaml'" bash "$here/verify.sh" --without-integrations
 }
 
 expect "valid manifests pass the schema validation" 0 "0 invalid" render ""
 expect "a field that does not exist in a Deployment fails" 1 "Deployment web" render "s/replicas:/replicaz:/"
 expect "a field that does not exist in a custom resource fails" 1 "Widget one" render "s/size: 3/sizee: 3/"
 
+expect "an empty render fails validation" 1 "No rendered objects" render "d"
+expect "a missing repository name fails instead of skipping the integration checks" 1 "Pass the repository name" bash "$here/verify.sh"
+
 missing_schema() {
-  RENDER="printf 'apiVersion: selftest.example/v1\\nkind: Unregistered\\nmetadata:\\n  name: example\\n'" bash "$here/verify.sh"
+  RENDER="printf 'apiVersion: selftest.example/v1\\nkind: Unregistered\\nmetadata:\\n  name: example\\n'" bash "$here/verify.sh" --without-integrations
 }
 expect "a missing schema fails validation" 1 "Unregistered" missing_schema
 
@@ -40,7 +43,7 @@ failed_validator() {
     return 9
   }
   export -f kubeconform
-  RENDER="printf 'apiVersion: v1\\nkind: ConfigMap\\nmetadata:\\n  name: web\\n'" bash "$here/verify.sh"
+  RENDER="printf 'apiVersion: v1\\nkind: ConfigMap\\nmetadata:\\n  name: web\\n'" bash "$here/verify.sh" --without-integrations
 }
 expect "a nonzero exit fails even with a valid report" 1 "kubeconform exited with status 9" failed_validator
 
@@ -52,7 +55,7 @@ git -C "$repository" -c user.name=selftest -c user.email=selftest@example.com co
 
 compare() {
   (cd "$repository" && GITHUB_EVENT_NAME=pull_request GITHUB_BASE_REF=main BASE_SHA="$1" \
-    RENDER='cat app.yaml' bash "$here/verify.sh")
+    RENDER='cat app.yaml' bash "$here/verify.sh" --without-integrations)
 }
 cp "$here/fixtures/valid.yaml" "$repository/app.yaml"
 expect "a pull request needs its exact base commit" 1 "BASE_SHA" compare ""
@@ -81,7 +84,7 @@ commit_workflow() {
   git -C "$repository" -c user.name=selftest -c user.email=selftest@example.com commit --quiet -m "render: $1"
 }
 change_render() {
-  (cd "$repository" && BASE_SHA="$(git rev-parse HEAD)" EXPECTED_DIFF=none RENDER="$1" bash "$here/verify.sh")
+  (cd "$repository" && BASE_SHA="$(git rev-parse HEAD)" EXPECTED_DIFF=none RENDER="$1" bash "$here/verify.sh" --without-integrations)
 }
 commit_workflow "cat app.yaml"
 expect "a pull request cannot hide an object with its own render command" 1 "Removed: .Deployment -/web" \

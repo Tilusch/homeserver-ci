@@ -179,6 +179,10 @@ class VersionsOnly(unittest.TestCase):
         self.assertEqual(list(diff.changed), ["Deployment site/web"])
         self.assertEqual(diff.beyond_versions, {})
 
+    def test_other_annotations_with_digits_are_not_checksums(self):
+        base, head = (bumped(checksum=port).replace("checksum/config", "prometheus.io/port") for port in ("9090", "8080"))
+        self.assertFalse(render_diff.judge("versions", render_diff.compare(base, head))[0])
+
     def test_image_digest_and_commit_tag_are_versions(self):
         for old, new in (("web:sha-d5c2248", "web:sha-0a1b2c3"),
                          ("nginx@sha256:" + "a" * 64, "nginx@sha256:" + "b" * 64)):
