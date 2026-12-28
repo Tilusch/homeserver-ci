@@ -14,7 +14,9 @@ work="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/rules-render.XXXXXXXX")" || e
 base="$work/base"
 schemas="$work/schemas"
 checks='.jobs.template.steps[] | select(.id == "checks") | .with'
-catalog='https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
+# Fixed schema versions give the same result for the same commit. Raise both when you upgrade k3s.
+kubernetes='1.37.4'
+catalog='https://raw.githubusercontent.com/datreeio/CRDs-catalog/b2fda0af6c83ddb67f0f3190d0170c5daac622e6/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
 
 cleanup() {
   if [ -d "$base" ]; then
@@ -86,6 +88,7 @@ validate() {
   local status=0
   # The rendered CRDs come first, so their resources need no download that could fail.
   kubeconform -strict -verbose -output json -skip CustomResourceDefinition \
+    -kubernetes-version "$kubernetes" \
     -schema-location "$schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" \
     -schema-location default \
     -schema-location "$catalog" \

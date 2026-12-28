@@ -100,6 +100,8 @@ The [ruleset](.github/rulesets/main.json) requires a pull request and a passing 
 
 ## Maintaining the shared checks
 
+The Kubernetes version and the commit of the public CRD catalog are fixed in [verify.sh](rules/verify.sh). Raise both in a PR when you upgrade k3s, so that the checks match the cluster.
+
 When changing a tool, review its source and checksums and refresh all four supported platforms.
 
 ```bash
