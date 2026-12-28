@@ -22,6 +22,13 @@
       "description": "Review updates to the tool installer and the action that posts reports",
       "matchDepNames": ["jdx/mise", "jdx/mise-action", "marocchino/sticky-pull-request-comment"],
       "automerge": false
+    },
+    {
+      "description": "Stay on ubuntu-24.04. The hurl 8.1.0 build needs libxml2.so.2, which Ubuntu 26.04 lacks, and actionlint 1.7.12 rejects the ubuntu-26.04 label. Remove this rule once newer releases of both support it",
+      "matchManagers": ["github-actions"],
+      "matchDepTypes": ["github-runner"],
+      "matchDepNames": ["ubuntu"],
+      "allowedVersions": "<26"
     }
   ]
 }
