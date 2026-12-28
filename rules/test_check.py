@@ -48,6 +48,27 @@ class SourcePolicies(unittest.TestCase):
         self.assertTrue(self.findings({"resources": {"limits": {"cpu": 1}}}, rows={"resources.limits.cpu": "Documented"}))
         self.assertFalse(self.findings({"resources": {"requests": {"cpu": "1"}}}, rows={"resources": "Reserve"}))
 
+    def test_a_chart_in_a_subfolder_explains_its_values_in_its_own_readme(self):
+        limits = "server:\n  resources:\n    limits:\n      memory: 8Gi\n"
+        table = "| `{}` | Why |\n|---|---|\n| `server.resources.limits.memory` | Sizes the JVM heap. |\n"
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            subprocess.run(["git", "init", "-q", folder], check=True)
+            (root / "AGENTS.md").write_text("Local instructions")
+            (root / "web").mkdir()
+            (root / "web/values.yaml").write_text(limits)
+            for readmes, valid in (({"README.md": table.format("web/values.yaml")}, True),
+                                   ({"README.md": "", "web/README.md": table.format("values.yaml")}, True),
+                                   ({"README.md": table.format("web/values.yaml"), "web/README.md": ""}, False),
+                                   ({"README.md": table.format("values.yaml")}, False)):
+                for name in ("README.md", "web/README.md"):
+                    (root / name).unlink(missing_ok=True)
+                for name, text in readmes.items():
+                    (root / name).write_text(text)
+                result = subprocess.run([sys.executable, check.__file__], cwd=root, capture_output=True, text=True, check=False)
+                with self.subTest(readmes=list(readmes), valid=valid):
+                    self.assertEqual(result.returncode == 0, valid, result.stdout + result.stderr)
+
     def test_template_limits_and_values_references(self):
         self.assertTrue(list(check.template_policies("resources:\n  requests:\n    cpu: 1\n  limits:\n    cpu: 2")))
         self.assertFalse(list(check.template_policies("resources:\n  {{ toYaml .Values.resources }}\nlimits: other")))

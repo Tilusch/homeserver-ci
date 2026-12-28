@@ -14,7 +14,7 @@ from unittest import mock
 import integrations
 from jsonpointer import JsonPointer
 
-GITHUB = "https://github.com/Tilusch/homeserver-{}.git"
+GITHUB = "https://github.com/Tilusch/{}.git"
 
 
 def ingress(url, issuer="letsencrypt-prod"):
@@ -23,12 +23,12 @@ def ingress(url, issuer="letsencrypt-prod"):
 
 
 def argocd():
-    source = {"repoURL": GITHUB.format("games"), "targetRevision": "main", "path": "charts/{{.path.basename}}",
+    source = {"repoURL": GITHUB.format("homeserver-games"), "targetRevision": "main", "path": "charts/{{.path.basename}}",
               "helm": {"valueFiles": ["../../games/{{.path.basename}}/values.yaml"]}}
-    git = {"repoURL": GITHUB.format("games"), "revision": "main", "directories": [{"path": "games/*"}]}
+    git = {"repoURL": GITHUB.format("homeserver-games"), "revision": "main", "directories": [{"path": "games/*"}]}
     docs = {f"Application argocd/{name}": {"kind": "Application", "spec": {"source": {
         "repoURL": GITHUB.format(repo), "targetRevision": "main", "path": path}}}
-        for name, (repo, path) in {**integrations.CHARTS, "root": ("argocd", "apps")}.items()}
+        for name, (repo, path) in {**integrations.CHARTS, "root": ("homeserver", "apps")}.items()}
     return {**docs, "Ingress argocd/ui": ingress(integrations.ARGO),
             "ApplicationSet argocd/games": {"kind": "ApplicationSet", "spec": {
                 "generators": [{"git": git}], "template": {"spec": {"source": source}},
@@ -79,11 +79,15 @@ MONITORING = {
 }
 
 
+def homeserver():
+    return {**argocd(), **dex(), **issuers(), "Ingress monitoring/grafana": ingress(integrations.GRAFANA), **MONITORING}
+
+
 class Repositories(unittest.TestCase):
     def setUp(self):
         folder = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(contextlib.chdir(folder))
-        for chart in ("argocd", ".", "chart", "charts/vintage-story"):
+        for chart in ("argocd", "cert-manager", "dex", "monitoring", "chart", "charts/vintage-story"):
             Path(chart).mkdir(parents=True, exist_ok=True)
             Path(chart, "Chart.yaml").touch()
         # In CI the tests see the description of the current pull request.
@@ -101,7 +105,7 @@ class Repositories(unittest.TestCase):
         git = "/ApplicationSet argocd~1games/spec/generators/0/git"
         issuer = "/metadata/annotations/cert-manager.io~1cluster-issuer"
         cases = (
-            ("argocd", argocd(), {
+            ("homeserver", homeserver(), {
                 "/Application argocd~1extra": {"kind": "Application"}, "/ApplicationSet argocd~1extra": {"kind": "ApplicationSet"},
                 **{f"/Application argocd~1dex/spec/source/{k}": "other" for k in ("repoURL", "targetRevision", "path")},
                 f"{git}/repoURL": "other", f"{git}/revision": "dev", f"{git}/directories": [{"path": "*"}],
@@ -111,24 +115,25 @@ class Repositories(unittest.TestCase):
                 "/ApplicationSet argocd~1games/spec/syncPolicy": {}, "/ConfigMap argocd~1argocd-rbac-cm/data/policy.default": "role:admin",
                 "/ConfigMap argocd~1argocd-cm/data/users.anonymous.enabled": "true",
                 "/ConfigMap argocd~1argocd-cmd-params-cm/data/server.disable.auth": "true",
-                "/Ingress argocd~1ui/spec/rules": []}),
-            ("argocd", argocd(), {"/ConfigMap argocd~1argocd-cm/data/oidc.config": "{clientID: argocd, issuer: other}"}),
-            ("cert-manager", issuers(), {f"/ClusterIssuer -~1{name}/spec/acme/server": "https://other" for name in integrations.ISSUERS}),
-            ("cv", {"Ingress website/web": ingress("https://tilheini.ch"), "Ingress website/other": ingress("https://x")}, {
+                "/Ingress argocd~1ui/spec/rules": [], "/Ingress dex~1dex/spec/rules": [], "/Ingress monitoring~1grafana/spec/rules": [],
+                "/Ingress dex~1dex" + issuer: "letsencrypt-staging"}),
+            ("homeserver", homeserver(), {"/ConfigMap argocd~1argocd-cm/data/oidc.config": "{clientID: argocd, issuer: other}"}),
+            ("homeserver", homeserver(), {f"/ClusterIssuer -~1{name}/spec/acme/server": "https://other" for name in integrations.ISSUERS}),
+            ("homeserver-cv", {"Ingress website/web": ingress("https://tilheini.ch"), "Ingress website/other": ingress("https://x")}, {
                 "/Ingress website~1web" + issuer: "letsencrypt-staging", "/Ingress website~1other" + issuer: "unknown",
                 "/Ingress website~1web/spec/rules": []}),
-            ("monitoring", {"Ingress monitoring/grafana": ingress(integrations.GRAFANA), **MONITORING}, {
+            ("homeserver", homeserver(), {
                 "/ConfigMap monitoring~1grafana/data/datasources.yaml": "datasources: []",
                 "/ConfigMap monitoring~1grafana/data/grafana.ini":
                     MONITORING["ConfigMap monitoring/grafana"]["data"]["grafana.ini"] + "[auth.anonymous]\nenabled = true\n",
                 "/Deployment monitoring~1grafana/spec/template/spec/containers/0/env/0/name": "GF_AUTH_ANONYMOUS_ENABLED",
                 "/Deployment monitoring~1grafana/spec/template/spec/volumes": [{"persistentVolumeClaim": {}}]}),
-            ("games", games(), {
+            ("homeserver-games", games(), {
                 "/ConfigMap -~1vintage-story-config/data/mods.json": "[]", "/Deployment -~1game/spec/strategy": {}, "/Deployment -~1game/spec/replicas": 2,
                 "/Deployment -~1game/spec/strategy/type": "RollingUpdate", "/PersistentVolumeClaim -~1world/metadata": {},
                 "/PersistentVolumeClaim -~1world/metadata/annotations/argocd.argoproj.io~1sync-options": "Delete=false",
                 "/PersistentVolumeClaim -~1world/metadata/annotations": {"argocd.argoproj.io/sync-options": "Prune=false"}}),
-            *(("dex", dex(), {"/Secret dex~1dex": dex(**change)["Secret dex/dex"]}) for change in (
+            *(("homeserver", homeserver(), {"/Secret dex~1dex": dex(**change)["Secret dex/dex"]}) for change in (
                 {"issuer": "https://other"}, {"enablePasswordDB": True}, {"staticPasswords": [{"email": "a@example.org"}]},
                 {"connectors": [github(integrations.ORG, callback="https://other")]}, {"connectors": [github()]},
                 {"connectors": [github(integrations.ORG, "other")]},
@@ -142,30 +147,37 @@ class Repositories(unittest.TestCase):
 
     def test_the_chart_stays_where_argocd_reads_it(self):
         docs = {"Ingress website/web": ingress("https://tilheini.ch")}
-        self.check("cv", docs)
+        self.check("homeserver-cv", docs)
         Path("chart/Chart.yaml").unlink()
         with self.assertRaisesRegex(SystemExit, "chart path"):
-            self.check("cv", docs)
+            self.check("homeserver-cv", docs)
+        for chart in ("argocd", "cert-manager", "dex", "monitoring"):
+            Path(chart, "Chart.yaml").unlink()
+            with self.subTest(missing=chart), self.assertRaisesRegex(SystemExit, "chart path"):
+                self.check("homeserver", homeserver())
+            Path(chart, "Chart.yaml").touch()
+        self.check("homeserver", homeserver())
 
     def test_a_game_needs_its_values_and_its_chart(self):
         for file in ("games/vintage-story/values.yaml", "charts/vintage-story/Chart.yaml"):
             text = Path(file).read_text()
             Path(file).unlink()
             with self.subTest(missing=file), self.assertRaises(SystemExit):
-                self.check("games", games())
+                self.check("homeserver-games", games())
             Path(file).write_text(text)
 
     def test_an_agent_must_declare_a_mod_change(self):
         Path("base.yaml").write_text("kind: ConfigMap\nmetadata: {name: vintage-story-config}\ndata: {mods.json: '[]'}")
         Path("event.json").write_text(json.dumps({"pull_request": {"head": {"ref": "claude/mods"}}}))
         with mock.patch.dict(os.environ, {"GITHUB_EVENT_PATH": "event.json"}), self.assertRaisesRegex(SystemExit, "Expected mods"):
-            self.check("games", games())
+            self.check("homeserver-games", games())
 
     def test_the_command_fails_on_missing_or_malformed_objects(self):
-        broken = "kind: ClusterIssuer\nmetadata: {name: letsencrypt-prod}\nspec: {acme: null}"
-        for text in ("", broken):
+        broken = "kind: Ingress\nmetadata: {name: web}\nspec: null"
+        for text, reason in (("", "missing Ingress"), (broken, "invalid rendered configuration")):
             Path("head.yaml").write_text(text)
-            result = subprocess.run([sys.executable, integrations.__file__, "https://github.com/Tilusch/homeserver-cert-manager.git", "head.yaml"],
+            result = subprocess.run([sys.executable, integrations.__file__, "https://github.com/Tilusch/homeserver.git", "head.yaml"],
                                     capture_output=True, text=True, check=False)
-            self.assertNotEqual(result.returncode, 0, result.stdout)
-            self.assertIn("Integration check failed", result.stderr)
+            with self.subTest(reason=reason):
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertRegex(result.stderr, "Integration check failed.*" + reason)

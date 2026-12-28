@@ -10,19 +10,20 @@ from pathlib import Path
 import yaml
 from render_diff import agent_pr, objects, pull_request
 
-# Repository suffix, chart path. Each repo also verifies that its own chart exists.
+# Repository, chart path. Each repo also verifies that its own charts exist.
 CHARTS = {
-    "argocd": ("argocd", "argocd"),
-    "cert-manager": ("cert-manager", "."),
-    "dex": ("dex", "."),
-    "monitoring": ("monitoring", "."),
-    "website": ("cv", "chart"),
+    "argocd": ("homeserver", "argocd"),
+    "cert-manager": ("homeserver", "cert-manager"),
+    "dex": ("homeserver", "dex"),
+    "monitoring": ("homeserver", "monitoring"),
+    "website": ("homeserver-cv", "chart"),
 }
 ISSUERS = {"letsencrypt-prod": "acme-v02", "letsencrypt-staging": "acme-staging-v02"}
 ORG = "jonesextra"
 DEX = "https://dex.tilheini.ch"
 ARGO = "https://argocd.tilheini.ch"
 GRAFANA = "https://grafana.tilheini.ch"
+HOSTS = {"homeserver": (ARGO, DEX, GRAFANA), "homeserver-cv": ("https://tilheini.ch",)}
 CALLBACKS = {
     "argocd": {ARGO + "/auth/callback", "http://localhost:8085/auth/callback"},
     "grafana": {GRAFANA + "/login/generic_oauth"},
@@ -35,13 +36,13 @@ def require(ok, message):
 
 
 def applications(docs):
-    apps = {**CHARTS, "root": ("argocd", "apps")}
+    apps = {**CHARTS, "root": ("homeserver", "apps")}
     expected_apps = {f"Application argocd/{name}" for name in apps} | {"ApplicationSet argocd/games"}
     require({name for name in docs if name.startswith(("Application ", "ApplicationSet "))} == expected_apps,
             "check the list of Argo CD applications and their sources in integrations.py")
     for app, (repo, path) in apps.items():
         source = docs[f"Application argocd/{app}"]["spec"]["source"]
-        expected = f"https://github.com/Tilusch/homeserver-{repo}.git"
+        expected = f"https://github.com/Tilusch/{repo}.git"
         require((source["repoURL"], source["targetRevision"], source["path"]) == (expected, "main", path),
                 f"{app} must read {expected} at main, path {path}")
     games = docs["ApplicationSet argocd/games"]["spec"]
@@ -55,6 +56,26 @@ def applications(docs):
             "games must pair each games/<name>/values.yaml with charts/<name> on main")
     require((games.get("syncPolicy") or {}).get("preserveResourcesOnDeletion") is True,
             "the games ApplicationSet must keep worlds when a game folder disappears (preserveResourcesOnDeletion)")
+
+
+def issuers(docs):
+    for issuer, server in ISSUERS.items():
+        url = docs[f"ClusterIssuer -/{issuer}"]["spec"]["acme"]["server"]
+        require(url == f"https://{server}.api.letsencrypt.org/directory", f"wrong ACME server for {issuer}")
+
+
+def certificates(docs, hosts):
+    production = set()
+    for obj in docs.values():
+        if obj["kind"] != "Ingress":
+            continue
+        issuer = obj["metadata"].get("annotations", {}).get("cert-manager.io/cluster-issuer")
+        require(issuer is None or issuer in ISSUERS, "Ingress references an unknown ClusterIssuer")
+        for host in {"https://" + rule.get("host", "") for rule in obj["spec"].get("rules", [])} & set(hosts):
+            require(issuer == "letsencrypt-prod", f"{host} must reference ClusterIssuer letsencrypt-prod")
+            production.add(host)
+    for host in hosts:
+        require(host in production, f"missing Ingress for {host}")
 
 
 def argocd_access(docs):
@@ -153,12 +174,12 @@ def mod_changes(before, after, request):
 
 
 def check(repo, docs, base):
-    if repo == "ci":
+    if repo == "homeserver-ci":
         expected = {"CustomResourceDefinition -/widgets.selftest.example", "Widget -/one", "Deployment -/web"}
         require(set(docs) == expected, "the CI fixture must include exactly the Widget CRD, Widget and Deployment")
         return
     volumes(docs)
-    if repo == "games":
+    if repo == "homeserver-games":
         worlds(docs)
         require(Path("games").is_dir(), "missing games directory for the ApplicationSet")
         for game in Path("games").glob("*/"):
@@ -169,34 +190,19 @@ def check(repo, docs, base):
                 "vintage-story-config must contain exactly the requested mods")
         mod_changes(mods(objects(base.read_text())) if base.is_file() else pins, pins, pull_request())
         return
-    paths = [path for slug, path in CHARTS.values() if slug == repo]
-    require(len(paths) == 1 and Path(paths[0], "Chart.yaml").is_file(), f"check the Argo CD chart path for {repo}")
-    if repo == "cert-manager":
-        for issuer, server in ISSUERS.items():
-            url = docs[f"ClusterIssuer -/{issuer}"]["spec"]["acme"]["server"]
-            require(url == f"https://{server}.api.letsencrypt.org/directory", f"wrong ACME server for {issuer}")
-        return
-    host = {"argocd": ARGO, "dex": DEX, "monitoring": GRAFANA, "cv": "https://tilheini.ch"}[repo]
-    ingresses = [obj for obj in docs.values() if obj["kind"] == "Ingress"]
-    production = False
-    for obj in ingresses:
-        issuer = obj["metadata"].get("annotations", {}).get("cert-manager.io/cluster-issuer")
-        require(issuer is None or issuer in ISSUERS, "Ingress references an unknown ClusterIssuer")
-        if any("https://" + rule.get("host", "") == host for rule in obj["spec"].get("rules", [])):
-            require(issuer == "letsencrypt-prod", f"{host} must reference ClusterIssuer letsencrypt-prod")
-            production = True
-    require(production, f"missing Ingress for {host}")
-    if repo == "argocd":
+    paths = [path for name, path in CHARTS.values() if name == repo]
+    require(paths and all(Path(path, "Chart.yaml").is_file() for path in paths), f"check the Argo CD chart path for {repo}")
+    certificates(docs, HOSTS[repo])
+    if repo == "homeserver":
+        issuers(docs)
         applications(docs)
         argocd_access(docs)
-    elif repo == "monitoring":
-        monitoring(docs)
-    elif repo == "dex":
         dex(docs)
+        monitoring(docs)
 
 
 if __name__ == "__main__":
-    repo = sys.argv[1].rstrip("/").split("/")[-1].removesuffix(".git").removeprefix("homeserver-")
+    repo = sys.argv[1].rstrip("/").split("/")[-1].removesuffix(".git")
     try:
         head = Path(sys.argv[2])
         check(repo, objects(head.read_text()), head.with_name("base.yaml"))

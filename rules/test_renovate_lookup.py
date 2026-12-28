@@ -55,5 +55,5 @@ class RenovateLookup(unittest.TestCase):
         for record, valid in (({"msg": "started"}, False), ({"report": {"repositories": {"local": {"packageFiles": {}}}}}, False),
                               ({"report": {"repositories": {"local": {"packageFiles": good}}}}, True)):
             result = subprocess.run([sys.executable, renovate_lookup.__file__], input=json.dumps(record), text=True, check=False,
-                                    capture_output=True, env={**os.environ, "GITHUB_REPOSITORY": "Tilusch/homeserver-dex"})
+                                    capture_output=True, env={**os.environ, "GITHUB_REPOSITORY": "Tilusch/homeserver"})
             self.assertEqual(result.returncode == 0, valid, result.stdout + result.stderr)

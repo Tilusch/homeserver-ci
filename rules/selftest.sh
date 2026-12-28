@@ -72,14 +72,14 @@ git -C "$repository" -c user.name=selftest -c user.email=selftest@example.com co
 expect "a pull request without its metadata fails the comparison" 1 "The comparison failed" compare "$(git -C "$repository" rev-parse HEAD)"
 sed -i.bak 's/replicas: 1/replicas: 2/' "$repository/app.yaml"
 declared() {
-  (cd "$repository" && BASE_SHA="$(git rev-parse HEAD)" EXPECTED_DIFF="$1" RENDER='cat app.yaml' bash "$here/verify.sh" ci)
+  (cd "$repository" && BASE_SHA="$(git rev-parse HEAD)" EXPECTED_DIFF="$1" RENDER='cat app.yaml' bash "$here/verify.sh" homeserver-ci)
 }
 expect "a change that was declared as none fails" 1 "declared none, but 1 changed" declared none
 expect "the declared change passes" 0 "as declared (Deployment web)" declared "Deployment web"
 expect "a base without the render command gives a warning" 0 "fails or is missing" declared "Deployment web"
 
 incomplete() {
-  RENDER="printf 'apiVersion: v1\\nkind: ConfigMap\\nmetadata:\\n  name: web\\n'" bash "$here/verify.sh" ci
+  RENDER="printf 'apiVersion: v1\\nkind: ConfigMap\\nmetadata:\\n  name: web\\n'" bash "$here/verify.sh" homeserver-ci
 }
 expect "a failed integration check fails the run" 1 "CI fixture must include" incomplete
 
