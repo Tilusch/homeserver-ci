@@ -39,6 +39,12 @@ def reasons(readme, path):
             yield row[1], row[2]
 
 
+def explanations(path):
+    """Read the table in the closest README. A chart in a subfolder can bring its own."""
+    readme = next(folder / "README.md" for folder in path.parents if (folder / "README.md").is_file())
+    return dict(reasons(readme.read_text(), path.relative_to(readme.parent)))
+
+
 def walk(node, path=()):
     yield path, node
     if isinstance(node, dict):
@@ -108,14 +114,15 @@ def main():
         return 1
     if not Path("AGENTS.md").is_file() or not Path("AGENTS.md").read_text().strip():
         sys.exit("Add repository guidance in AGENTS.md.")
-    readme = Path("README.md").read_text()
+    if not Path("README.md").is_file():
+        sys.exit("Document the repository in README.md.")
     failed = False
     for path in paths:
         text = path.read_text()
         if path in templates:
             errors = template_policies(text)
         else:
-            rows = dict(reasons(readme, path)) if path.name in ("values.yaml", "values.yml") else {}
+            rows = explanations(path) if path.name in ("values.yaml", "values.yml") else {}
             for key, reason in rows.items():
                 if reason.startswith("?"):
                     print(f"{path}: reason still needed for {key}")

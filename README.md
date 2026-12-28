@@ -1,6 +1,6 @@
 # homeserver-ci
 
-Shared checks for the [Argo CD root](https://github.com/Tilusch/homeserver-argocd), cert-manager, Dex, monitoring, games and the website. The applications keep their charts, values and render commands in their own repositories. This repository runs its checks on test manifests and deploys nothing.
+Shared checks for the private `homeserver` repository (Argo CD, cert-manager, Dex and monitoring), the games and the website. The applications keep their charts, values and render commands in their own repositories. This repository runs its checks on test manifests and deploys nothing.
 
 ## Rules
 
@@ -8,7 +8,7 @@ Read [AGENTS.md](AGENTS.md) before making changes. The `template` job uses [the 
 
 | Check | What it covers |
 | --- | --- |
-| Workflow and source checks | actionlint, YAML syntax and duplicate keys, exact chart dependencies, documented resource limits, Secret manifests and inline Argo CD overrides |
+| Workflow and source checks | actionlint, YAML syntax and duplicate keys, exact chart dependencies, resource limits explained in the closest README, Secret manifests and inline Argo CD overrides |
 | Secret scan | Gitleaks checks the full Git history. A failed scan stops rendering and reporting. Rotate real credentials immediately and review individual fingerprints before suppressing a false positive in `.gitleaksignore`. [secrets.sh](rules/secrets.sh) selects the redacted local or GitHub format. |
 | Render and compare | The PR and its exact base are rendered, each with the render command from its own workflow. Reports compare Kubernetes objects and redact Secret contents. They ask for a manual review when a PR changes its own `prepare` or `render` commands. |
 | Schema validation | kubeconform checks built-in resources and custom resources using the rendered CRDs or public schemas. Missing schemas and incomplete reports fail. |
@@ -80,6 +80,10 @@ mise -C "$checker/rules" run --locked verify
 
 The task reads the same workflow commands as CI. It also runs the Python suite and end-to-end checks when this repository tests itself. Prefix the last command with `EXPECTED_DIFF=none` to enforce no manifest changes, or use another expected declaration. The default base is `origin/main`. Set `BASE_SHA` to a full commit ID for an exact comparison.
 
+## Using the checks from other repositories
+
+The callers pin this repository by commit. It has to stay public while a public repository calls its workflows, because GitHub does not let public repositories call reusable workflows from private ones. The website is public.
+
 ## Smoke test
 
 The [smoke workflow](.github/workflows/smoke.yaml) requests the four public HTTPS hosts every six hours and in pull requests that change it, without credentials. A failed run means that a service is down or answers with the wrong content. GitHub sends the mail to the person who last changed or re-enabled the schedule. Run it after a rollout from **Actions → Smoke test → Run workflow** or locally with `mise -C rules run --locked smoke`.
@@ -92,7 +96,7 @@ The lookup checker comes from the exact workflow revision. It runs separately fr
 
 ## Protecting main
 
-The [ruleset](.github/rulesets/main.json) requires a pull request and a passing `template` job from GitHub Actions. Storing this file does not activate it. Import it under **Settings → Rules → Rulesets** in a repository that needs it. Check the active rules before importing to avoid duplicates. Keep the automerge job optional. The website publishes a tested tag from its build workflow, so its branch policy needs to permit that update.
+The [ruleset](.github/rulesets/main.json) requires a pull request and a passing `template` job from GitHub Actions. Storing this file does not activate it. Import it under **Settings → Rules → Rulesets** in a repository that needs it. GitHub enforces rulesets on private repositories only with a paid plan. Check the active rules before importing to avoid duplicates. Keep the automerge job optional. The website publishes a tested tag from its build workflow, so its branch policy needs to permit that update.
 
 ## Maintaining the shared checks
 

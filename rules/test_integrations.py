@@ -10,12 +10,12 @@ class Integrations(unittest.TestCase):
     def test_ci_checks_the_complete_fixture_without_a_chart(self):
         fixture = Path(__file__).parent / "fixtures" / "valid.yaml"
         docs = integrations.objects(fixture.read_text())
-        integrations.check("ci", docs, None)
+        integrations.check("homeserver-ci", docs, None)
         with self.assertRaisesRegex(SystemExit, "chart path"):
             integrations.check("unknown", docs, None)
         for key in docs:
             with self.subTest(missing=key), self.assertRaisesRegex(SystemExit, "CI fixture"):
-                integrations.check("ci", {k: v for k, v in docs.items() if k != key}, None)
+                integrations.check("homeserver-ci", {k: v for k, v in docs.items() if k != key}, None)
 
     def test_datasource_resolves_to_the_prometheus_http_port(self):
         ini = """[server]
