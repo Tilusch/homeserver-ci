@@ -28,11 +28,109 @@ CALLBACKS = {
     "argocd": {ARGO + "/auth/callback", "http://localhost:8085/auth/callback"},
     "grafana": {GRAFANA + "/login/generic_oauth"},
 }
+# Upstream charts need these. Each role lists its only service account and its exact wildcard rules.
+WILDCARDS = {
+    "ClusterRole -/argocd-application-controller": ("argocd/argocd-application-controller", [
+        {"apiGroups": ["*"], "resources": ["*"], "verbs": ["*"]}, {"nonResourceURLs": ["*"], "verbs": ["*"]}]),
+    "ClusterRole -/argocd-server": ("argocd/argocd-server", [
+        {"apiGroups": ["*"], "resources": ["*"], "verbs": ["delete", "get", "patch"]},
+        {"apiGroups": ["*"], "resources": ["*/finalizers"], "verbs": ["update"]}]),
+    "Role dex/dex": ("dex/dex", [{"apiGroups": ["dex.coreos.com"], "resources": ["*"], "verbs": ["*"]}]),
+}
+LEVELS = ("privileged", "baseline", "restricted")
+# The lowest Pod Security level of each application, as explained in the README of homeserver.
+POD_SECURITY = {"argocd": "restricted", "cert-manager": "restricted", "website": "restricted",
+                "dex": "baseline", "games": "baseline", "monitoring": "privileged"}
+WORKLOADS = {"CronJob", "DaemonSet", "Deployment", "Job", "Pod", "ReplicaSet", "StatefulSet"}
 
 
 def require(ok, message):
     if not ok:
         raise SystemExit("Integration check failed: " + message)
+
+
+def reject(problems):
+    require(not problems, "".join(f"\n- {problem}" for problem in problems))
+
+
+def roles(docs):
+    for name, obj in docs.items():
+        if obj["kind"] not in ("Role", "ClusterRole"):
+            continue
+        allowed = WILDCARDS.get(name, (None, []))[1]
+        for rule in obj.get("rules") or []:
+            # An asterisk in resourceNames is plain text and only narrows the rule.
+            scope = [value for key in ("apiGroups", "resources", "verbs", "nonResourceURLs") for value in rule.get(key) or []]
+            if rule not in allowed and any("*" in value for value in scope):
+                yield (f"{name} has the wildcard rule {json.dumps(rule)}. Name its API groups, resources and verbs. "
+                       "If an upstream chart needs it, add the exact rule to WILDCARDS in integrations.py.")
+        if obj.get("aggregationRule"):
+            yield f"{name} collects the rules of other roles, which can't be checked here. List its rules instead."
+
+
+def bindings(docs):
+    for name, obj in docs.items():
+        if obj["kind"] not in ("RoleBinding", "ClusterRoleBinding"):
+            continue
+        ref = obj["roleRef"]
+        namespace = "-" if ref["kind"] == "ClusterRole" else obj["metadata"].get("namespace") or "-"
+        role = f"{ref['kind']} {namespace}/{ref['name']}"
+        if role not in docs:
+            yield (f"{name} grants {ref['kind']} {ref['name']}, which this repository doesn't render, so its rules "
+                   "can't be checked. Bind a role from this repository that names what it needs.")
+        owner = WILDCARDS.get(role, (None,))[0]
+        for subject in obj.get("subjects") or []:
+            account = f"{subject.get('namespace')}/{subject['name']}"
+            if subject["kind"] != "ServiceAccount":
+                yield f"{name} gives access to the {subject['kind']} {subject['name']}. Bind the ServiceAccount that needs it."
+            elif owner and account != owner:
+                yield f"{name} gives the wildcard role {ref['name']} to {account}. Only {owner} may have it."
+
+
+def every_pod(policy):
+    return policy["kind"] == "NetworkPolicy" and not any((policy["spec"].get("podSelector") or {}).values())
+
+
+def denies_by_default(policy):
+    return every_pod(policy) and {"Ingress", "Egress"} <= set(policy["spec"].get("policyTypes") or [])
+
+
+def network_policies(docs):
+    denied = {obj["metadata"].get("namespace") for obj in docs.values() if denies_by_default(obj)}
+    open_to = {}
+    for name, obj in docs.items():
+        if every_pod(obj):
+            rules = [rule for key in ("ingress", "egress") for rule in obj["spec"].get(key) or []]
+            if not all(any(rule.values()) for rule in rules):
+                yield f"{name} allows all traffic for every pod in its namespace. Name the pods, peers or ports."
+        elif obj["kind"] in WORKLOADS and obj["metadata"].get("namespace") not in denied:
+            open_to.setdefault(obj["metadata"].get("namespace") or "of the release", name)
+    for namespace, name in open_to.items():
+        yield (f"the namespace {namespace} runs {name} without a default deny. Add a NetworkPolicy with an empty "
+               "podSelector and the policyTypes Ingress and Egress. Charts in homeserver include network-policies from lib/.")
+
+
+def namespaces(docs):
+    for name, obj in docs.items():
+        if obj["kind"] == "Namespace":
+            yield f"{name} overrides the Pod Security level from apps/ in homeserver. Remove it and let Argo CD create it."
+
+
+def access(docs):
+    return [*roles(docs), *bindings(docs), *network_policies(docs), *namespaces(docs)]
+
+
+def pod_security(docs):
+    for app in (*CHARTS, "games"):
+        lowest = POD_SECURITY[app]
+        spec = docs[f"{'ApplicationSet' if app == 'games' else 'Application'} argocd/{app}"]["spec"]
+        if app == "games":
+            spec = spec["template"]["spec"]
+        metadata = (spec.get("syncPolicy") or {}).get("managedNamespaceMetadata") or {}
+        level = (metadata.get("labels") or {}).get("pod-security.kubernetes.io/enforce")
+        if level not in LEVELS[LEVELS.index(lowest):]:
+            yield (f"{app} sets the Pod Security level {level}, but needs {lowest} or stricter. If its pods can't run with that, "
+                   "explain the lower level in the README of homeserver and change POD_SECURITY in integrations.py.")
 
 
 def applications(docs):
@@ -185,6 +283,10 @@ def check(repo, docs, base):
         for game in Path("games").glob("*/"):
             require((game / "values.yaml").is_file() and Path("charts", game.name, "Chart.yaml").is_file(),
                     f"missing values or chart for {game}")
+            # The render has no namespaces, so one game could hide that another one has no policy.
+            require(denies_by_default(docs[f"NetworkPolicy -/{game.name}"]),
+                    f"NetworkPolicy {game.name} must select every pod and list the policyTypes Ingress and Egress")
+        reject(access(docs))
         pins = mods(docs)
         require(pins == yaml.safe_load(Path("games/vintage-story/values.yaml").read_text()).get("mods", []),
                 "vintage-story-config must contain exactly the requested mods")
@@ -193,12 +295,15 @@ def check(repo, docs, base):
     paths = [path for name, path in CHARTS.values() if name == repo]
     require(paths and all(Path(path, "Chart.yaml").is_file() for path in paths), f"check the Argo CD chart path for {repo}")
     certificates(docs, HOSTS[repo])
-    if repo == "homeserver":
-        issuers(docs)
-        applications(docs)
-        argocd_access(docs)
-        dex(docs)
-        monitoring(docs)
+    if repo != "homeserver":
+        reject(access(docs))
+        return
+    issuers(docs)
+    applications(docs)
+    reject([*access(docs), *pod_security(docs)])
+    argocd_access(docs)
+    dex(docs)
+    monitoring(docs)
 
 
 if __name__ == "__main__":
