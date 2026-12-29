@@ -95,14 +95,28 @@ def denies_by_default(policy):
     return every_pod(policy) and {"Ingress", "Egress"} <= set(policy["spec"].get("policyTypes") or [])
 
 
+def every_peer(peer):
+    block = peer.get("ipBlock")
+    if block:
+        return block["cidr"].endswith("/0") and not block.get("except")
+    # A podSelector alone stays inside the namespace.
+    return set(peer) != {"podSelector"} and not any(any((selector or {}).values()) for selector in peer.values())
+
+
+def unrestricted(rule):
+    # Peers and ports are alternatives, so one open entry opens the rule.
+    peers, ports = rule.get("from") or rule.get("to") or [{}], rule.get("ports") or [{}]
+    return any(every_peer(peer) for peer in peers) and any("port" not in port for port in ports)
+
+
 def network_policies(docs):
     denied = {obj["metadata"].get("namespace") for obj in docs.values() if denies_by_default(obj)}
     open_to = {}
     for name, obj in docs.items():
         if every_pod(obj):
             rules = [rule for key in ("ingress", "egress") for rule in obj["spec"].get(key) or []]
-            if not all(any(rule.values()) for rule in rules):
-                yield f"{name} allows all traffic for every pod in its namespace. Name the pods, peers or ports."
+            if any(unrestricted(rule) for rule in rules):
+                yield f"{name} opens every pod in its namespace to every peer on every port. Name the pods, peers or ports."
         elif obj["kind"] in WORKLOADS and obj["metadata"].get("namespace") not in denied:
             open_to.setdefault(obj["metadata"].get("namespace") or "of the release", name)
     for namespace, name in open_to.items():

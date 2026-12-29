@@ -189,8 +189,12 @@ class Repositories(unittest.TestCase):
             (f"{controller}/subjects/0", other, "monitoring/grafana. Only argocd/argocd-application-controller"),
             (f"{policy}/podSelector", {"matchLabels": {"app": "x"}}, "monitoring runs Deployment monitoring/grafana"),
             (f"{policy}/policyTypes", ["Ingress"], "without a default deny"),
-            (f"{policy}/egress", [{}], "allows all traffic"),
-            (f"{policy}/ingress", [{"from": []}], "allows all traffic"),
+            *((f"{policy}/{key}", [rule], "to every peer") for key, rule in (
+                ("egress", {}), ("ingress", {"from": []}), ("ingress", {"from": [{}]}), ("egress", {"to": [{}]}),
+                ("egress", {"to": [{"ipBlock": {"cidr": "0.0.0.0/0"}}]}), ("ingress", {"from": [{"ipBlock": {"cidr": "::/0"}}]}),
+                ("ingress", {"from": [{"namespaceSelector": {}}]}), ("ingress", {"from": [{"namespaceSelector": {}, "podSelector": {}}]}),
+                ("ingress", {"from": [{"podSelector": {}}, {"namespaceSelector": {}}]}),
+                ("egress", {"ports": [{"protocol": "TCP"}]}), ("egress", {"ports": [{"port": 443}, {"protocol": "UDP"}]}))),
             ("/Namespace -~1dex", {"kind": "Namespace"}, "overrides the Pod Security level"),
             (f"/Application argocd~1argocd/spec/{level}", "privileged", "needs restricted or stricter"),
             (f"/Application argocd~1dex/spec/{level}", None, "level None, but needs baseline"),
@@ -203,7 +207,12 @@ class Repositories(unittest.TestCase):
             with self.subTest(pointer=pointer, value=value), self.assertRaisesRegex(SystemExit, reason):
                 self.check("homeserver", docs)
         for pointer, value in ((f"/Application argocd~1dex/spec/{level}", "restricted"),
-                               (f"{policy}/egress", [{"ports": [{"port": 443}]}]),
+                               (f"{policy}/egress", [
+                                   {"ports": [{"port": 443}]}, {"to": [{"podSelector": {}}]},
+                                   {"to": [{"namespaceSelector": {}, "podSelector": {"matchLabels": {"app": "x"}}}]},
+                                   {"to": [{"namespaceSelector": {"matchLabels": {"name": "x"}}}]},
+                                   {"to": [{"ipBlock": {"cidr": "0.0.0.0/0", "except": ["10.0.0.0/8"]}}]},
+                                   {"to": [{"ipBlock": {"cidr": "10.0.0.0/8"}}]}]),
                                (f"{dex_role}/rules/1/resourceNames", ["issuers.cert-manager.io/*"])):
             with self.subTest(allowed=pointer):
                 self.check("homeserver", JsonPointer(pointer).set(homeserver(), value, inplace=False))

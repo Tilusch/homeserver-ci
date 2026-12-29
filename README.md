@@ -27,9 +27,9 @@ These checks fail whatever the PR declares, and list every problem at once.
 | Permissions | A Role or ClusterRole with `*` in its API groups, resources, verbs or URLs. `WILDCARDS` lists the exact rules that Argo CD and Dex need. |
 | Bindings | A binding to a user or group, to a role that the repository doesn't render, such as `cluster-admin`, or of a role in `WILDCARDS` to another service account. |
 | Pod Security | An Application below its level in `POD_SECURITY`, or a rendered Namespace, because it overrides that level. A stricter level passes. |
-| Network policies | A namespace with pods but without a policy that selects every pod for incoming and outgoing traffic. A policy that allows all traffic for every pod also fails. |
+| Network policies | A namespace with pods but without a policy that selects every pod for incoming and outgoing traffic. A policy that opens every pod to every peer on every port also fails, for example with `0.0.0.0/0` or an empty `namespaceSelector`. |
 
-To allow an exception, change `WILDCARDS` or `POD_SECURITY` here first and explain it in the README of the consumer. A chart update that changes one of the listed wildcard rules fails until then. Named permissions, such as reading Secrets, and the peers of a policy only appear in the report.
+To allow an exception, change `WILDCARDS` or `POD_SECURITY` here first and explain it in the README of the consumer. A chart update that changes one of the listed wildcard rules fails until then. Named permissions, such as reading Secrets, and all other peers and ports of a policy only appear in the report.
 
 The checks are our own because the exceptions depend on single rules and service accounts of upstream charts. Linters such as kube-linter skip a check for a whole object, not for a single rule.
 
