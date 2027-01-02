@@ -1,0 +1,37 @@
+spec:
+  description: Build the website and run its existing health, HTML and browser checks.
+  component: [sha]
+  inputs:
+    project:
+      description: Path of the homeserver-ci mirror on this GitLab instance.
+      default: Tilusch/homeserver-ci
+    stage:
+      default: test
+---
+include:
+  - local: /.gitlab/runner.yml
+
+website:
+  extends: .homeserver-vm
+  stage: $[[ inputs.stage ]]
+  variables:
+    CHECKER_PROJECT: $[[ inputs.project ]]
+    CHECKER_SHA: $[[ component.sha ]]
+  timeout: 10m
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" || $CI_PIPELINE_SOURCE == "web"'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+      changes:
+        - site/**/*
+        - nginx/**/*
+        - Dockerfile
+        - .dockerignore
+        - .github/workflows/build.yaml
+        - .gitlab-ci.yml
+  script:
+    - |
+      export IMAGE=homeserver-cv TAG="sha-${CI_COMMIT_SHA:0:7}"
+      docker buildx build --load -t "$IMAGE:$TAG" .
+      command=$(mise -C "$checker/rules" exec -- yq -er '.jobs.build.steps[] | select(.name == "Check the health probe and the served page on a read-only filesystem") | .run' "$CI_PROJECT_DIR/.github/workflows/build.yaml")
+      test -n "$command"
+      bash -euo pipefail -c "$command"

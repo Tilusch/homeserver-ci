@@ -1,0 +1,10 @@
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+    - if: '$CI_PIPELINE_SOURCE == "schedule" || $CI_PIPELINE_SOURCE == "web"'
+
+include:
+  - component: $CI_SERVER_FQDN/$CI_PROJECT_PATH/checker-pipeline@$CI_COMMIT_SHA
+    inputs:
+      project: $CI_PROJECT_PATH

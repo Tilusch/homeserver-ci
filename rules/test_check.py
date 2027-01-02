@@ -91,3 +91,8 @@ class SourcePolicies(unittest.TestCase):
             (root / "templates/web.yaml").write_text("kind: Secret\n")
             result = subprocess.run([sys.executable, check.__file__], cwd=root, capture_output=True, text=True, check=False)
             self.assertNotEqual(result.returncode, 0, result.stdout)
+            (root / "Chart.yaml").unlink()
+            for body, valid in (("job:\n  script: true\n", True), ("job: {}\njob: {}\n", False)):
+                (root / "templates/web.yaml").write_text(body)
+                result = subprocess.run([sys.executable, check.__file__], cwd=root, capture_output=True, text=True)
+                self.assertEqual(result.returncode == 0, valid, result.stdout + result.stderr)

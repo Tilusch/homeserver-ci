@@ -1,0 +1,44 @@
+spec:
+  description: Resolve dependencies without creating branches or merge requests.
+  component: [sha]
+  inputs:
+    project:
+      description: Path of the homeserver-ci mirror on this GitLab instance.
+      default: Tilusch/homeserver-ci
+    stage:
+      default: test
+---
+include:
+  - local: /.gitlab/runner.yml
+
+renovate-lookup:
+  extends: .homeserver-vm
+  stage: $[[ inputs.stage ]]
+  variables:
+    CHECKER_PROJECT: $[[ inputs.project ]]
+    CHECKER_SHA: $[[ component.sha ]]
+  timeout: 15m
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web" || ($CI_PIPELINE_SOURCE == "schedule" && $HOMESERVER_TASK != "smoke")'
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes:
+        - .github/workflows/**/*
+        - .gitlab-ci.yml
+        - .gitlab/**/*
+        - templates/**/*
+        - renovate.json
+        - "**/Chart.*"
+        - "**/values.yaml"
+        - rules/action.yml
+        - rules/mise.*
+        - rules/requirements.txt
+        - rules/*renovate_lookup.py
+  script:
+    - |
+      image=$(grep -oE 'ghcr.io/renovatebot/renovate:[^ ]+@sha256:[a-f0-9]{64}' "$checker/.github/workflows/renovate-lookup.yaml")
+      [[ $image != *$'\n'* ]]
+      echo '{}' > "$RUNNER_TEMP/global.json"
+      docker run --rm -v "$PWD:/repo:ro" -w /repo \
+        -v "$RUNNER_TEMP/global.json:/tmp/global.json:ro" -e RENOVATE_CONFIG_FILE=/tmp/global.json \
+        -e GITHUB_COM_TOKEN -e LOG_FORMAT=json "$image" --platform=local --dry-run=lookup --report-type=logging |
+        GITHUB_REPOSITORY="Tilusch/$CI_PROJECT_NAME" python3 -I "$checker/rules/renovate_lookup.py"

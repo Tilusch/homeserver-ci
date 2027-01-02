@@ -1,0 +1,32 @@
+spec:
+  description: Exercise the public HTTPS services with the locked Hurl checks.
+  component: [sha]
+  inputs:
+    project:
+      description: Path of the homeserver-ci mirror on this GitLab instance.
+      default: Tilusch/homeserver-ci
+    stage:
+      default: test
+---
+include:
+  - local: /.gitlab/runner.yml
+
+smoke:
+  extends: .homeserver-vm
+  stage: $[[ inputs.stage ]]
+  variables:
+    CHECKER_PROJECT: $[[ inputs.project ]]
+    CHECKER_SHA: $[[ component.sha ]]
+  timeout: 10m
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web" || ($CI_PIPELINE_SOURCE == "schedule" && $HOMESERVER_TASK != "lookup")'
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes:
+        - .github/workflows/smoke.yaml
+        - .gitlab-ci.yml
+        - .gitlab/**/*
+        - templates/**/*
+        - rules/mise.*
+        - rules/smoke/**/*
+  script:
+    - mise -C "$checker/rules" run --locked smoke

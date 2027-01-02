@@ -107,7 +107,8 @@ def template_policies(text):
 
 def main():
     paths = sorted(sources())
-    templates = {p for p in paths if "templates" in p.parts or p.suffix == ".tpl"}
+    templates = {p for p in paths if p.suffix == ".tpl" or
+                 ("templates" in p.parts and any((parent / "Chart.yaml").is_file() for parent in p.parents))}
     plain = [str(p) for p in paths if p not in templates]
     config = Path(__file__).with_name(".yamllint.yaml")
     if plain and subprocess.run(["yamllint", "-c", config, "--", *plain], check=False).returncode:

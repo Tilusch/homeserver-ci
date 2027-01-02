@@ -1,6 +1,47 @@
 # homeserver-ci
 
-Shared checks for the private `homeserver` repository (Argo CD, cert-manager, Dex and monitoring), the games and the website. The applications keep their charts, values and render commands in their own repositories. This repository runs its checks on test manifests and deploys nothing.
+Shared checks for the private `homeserver` repository (Argo CD, cert-manager, Dex, GitLab and monitoring), the games and the website. The applications keep their charts, values and render commands in their own repositories. This repository runs its checks on test manifests and deploys nothing.
+
+## GitLab CI components
+
+The active GitHub workflows stay in place. Mirror this repository with its Git history to GitLab 19.7 as `Tilusch/homeserver-ci`. Keep the checker readable by the consuming jobs. GitLab loads components from its own instance. The [root pipeline](.gitlab-ci.yml) exercises the candidate revision on every merge request. Each umbrella resolves its tasks at the same commit, and each task checks out that revision of the rules. No catalog release is needed.
+
+| Project | Umbrella | Tests |
+| --- | --- | --- |
+| homeserver-ci | [checker-pipeline](templates/checker-pipeline.yml) | Shared suite on the valid fixture, Python tests, end-to-end failures, lookup and HTTPS smoke tests |
+| homeserver | [platform-pipeline](templates/platform-pipeline.yml) | All charts and Applications, lookup, disposable k3s and the Ansible install, upgrade and rollback tests |
+| homeserver-games | [pipeline](templates/pipeline.yml) | Game tests, charts, mods, volume retention and lookup |
+| homeserver-cv | [website-pipeline](templates/website-pipeline.yml) | Chart, lookup, image build, health, HTML and headless Chrome checks |
+
+To opt in, put the following in the consumer's `.gitlab-ci.yml`. Use its umbrella name and the reviewed 40-character commit ID in place of `REVIEWED_SHA`. Keep the repository name and `.github/workflows/helm-template.yaml` in the mirror. The verifier reads both revisions' own prepare and render commands there. The website job also reads the existing browser test in `.github/workflows/build.yaml`. Renaming or removing that step fails the job.
+
+```yaml
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+    - if: '$CI_PIPELINE_SOURCE == "schedule" || $CI_PIPELINE_SOURCE == "web"'
+
+include:
+  - component: $CI_SERVER_FQDN/Tilusch/homeserver-ci/platform-pipeline@REVIEWED_SHA
+```
+
+Individual tasks are [verify](templates/verify.yml), [renovate-lookup](templates/renovate-lookup.yml), [smoke](templates/smoke.yml), [platform](templates/platform.yml), [ansible](templates/ansible.yml) and [website](templates/website.yml). Include one by substituting its name for the umbrella. Each accepts `stage` (default `test`) and `project` (default `Tilusch/homeserver-ci`). When the mirror lives elsewhere, set both the include path and the `project` input. Use one version per pipeline.
+
+### Execution and trust
+
+- Register an isolated Ubuntu 24.04 x86-64 runner tagged `homeserver-vm` with Bash, Git, curl, Python 3.12+, libxml2, ShellCheck and the mise binary pinned in [the action](rules/action.yml) on PATH. The [setup](.gitlab/runner.yml) checks its digest, installs the locked tools and strips the checkout credential. Consumers fetch the public checker anonymously over HTTPS. Keep private consumer repos private.
+- Provision a fresh VM per job and destroy it afterwards. Never run these tests on the homeserver. Use an isolated network without production access, credentials, kubeconfigs or mounts from the host. For platform and Ansible tests the VM needs systemd, passwordless sudo, Docker, iproute2, netcat-openbsd, openssh-server, OpenSSL and the root-owned, mode 0444 marker `/etc/homeserver-ci-disposable` baked into the disposable image. The homeserver test scripts also check for existing k3s data. The firewall test starts the SSH service and checks port 22 inside the disposable network. For lookup and website jobs, give the runner user access to Docker inside its own VM. The website test also needs Buildx and Google Chrome.
+- The lookup reads the pinned Renovate image from the existing workflow and mounts the source read-only. A missing GitHub dependency lookup fails the job. If needed, scope read-only GitHub access to the trusted lookup environment only. Keep credentials out of untrusted jobs. No job here publishes images, updates tags, posts comments, merges or deploys.
+- Create schedules in GitLab for dependency lookup (`HOMESERVER_TASK=lookup`, daily) and the checker project's Hurl tests (`HOMESERVER_TASK=smoke`, every six hours). A manual web pipeline runs all tasks in the selected umbrella. Smoke tests cover the existing public services. Verify GitLab itself after rollout.
+
+### Reviewing results
+
+Make `template` required on merge requests. [The GitLab adapter](rules/gitlab.py) passes the MR description and comparison commit to the same verifier, including the game mod expectations. It rejects truncated descriptions. Start a new MR pipeline after editing a declaration. On a push, the comparison uses the previous commit, falling back to `origin/main` on an initial push.
+
+Read the redacted `.gitlab-report/comment.md` job artifact. The separate `renovate-automerge` check requires a successful same-project version-policy result for the current SHA. This marker conveys no authority to merge. GitLab supplies no authenticated GitHub App identity, so a `renovate/` branch cannot claim the GitHub-only manual review exception. Move changes beyond versions to a reviewed feature branch.
+
+Validate the consumer configuration in GitLab CI Lint at the pinned revision. Check that a valid MR passes, a deliberately incorrect declaration fails, and a version-only MR produces an eligibility result only for its own commit.
 
 ## Rules
 
