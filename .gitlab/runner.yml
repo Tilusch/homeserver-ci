@@ -1,0 +1,29 @@
+.homeserver-vm:
+  tags: [homeserver-vm]
+  timeout: 20m
+  variables:
+    GIT_DEPTH: "0"
+    GIT_STRATEGY: clone
+  before_script:
+    - |
+      set -euo pipefail
+      git remote set-url origin "$CI_PROJECT_URL.git"
+      unset CI_JOB_TOKEN CI_REPOSITORY_URL CI_REGISTRY_PASSWORD CI_DEPENDENCY_PROXY_PASSWORD
+      export RUNNER_TEMP
+      RUNNER_TEMP=$(mktemp -d)
+      trap 'rm -rf -- "$RUNNER_TEMP"' EXIT
+      if [[ $CI_PROJECT_PATH == "$CHECKER_PROJECT" && $CI_COMMIT_SHA == "$CHECKER_SHA" ]]; then
+        checker=$CI_PROJECT_DIR
+      else
+        checker="$RUNNER_TEMP/checker"
+        git init -q "$checker"
+        git -C "$checker" fetch -q --depth=1 "$CI_SERVER_URL/$CHECKER_PROJECT.git" "$CHECKER_SHA"
+        git -C "$checker" checkout -q --detach FETCH_HEAD
+      fi
+      test "$(git -C "$checker" rev-parse HEAD)" = "$CHECKER_SHA"
+      export checker
+      hash=$(awk '/^        sha256: / {print $2}' "$checker/rules/action.yml")
+      [[ $hash =~ ^[a-f0-9]{64}$ ]]
+      echo "$hash  $(command -v mise)" | sha256sum -c -
+      mise trust "$checker/rules/mise.toml"
+      mise -C "$checker/rules" install --locked

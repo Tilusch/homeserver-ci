@@ -1,0 +1,19 @@
+spec:
+  description: Verify the website chart and test its container in Chrome.
+  component: [sha]
+  inputs:
+    project:
+      description: Path of the homeserver-ci mirror on this GitLab instance.
+      default: Tilusch/homeserver-ci
+    stage:
+      default: test
+---
+include:
+  - component: $CI_SERVER_FQDN/$[[ inputs.project ]]/pipeline@$[[ component.sha ]]
+    inputs:
+      project: $[[ inputs.project ]]
+      stage: $[[ inputs.stage ]]
+  - component: $CI_SERVER_FQDN/$[[ inputs.project ]]/website@$[[ component.sha ]]
+    inputs:
+      project: $[[ inputs.project ]]
+      stage: $[[ inputs.stage ]]

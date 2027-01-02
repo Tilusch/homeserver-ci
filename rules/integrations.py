@@ -15,6 +15,7 @@ CHARTS = {
     "argocd": ("homeserver", "argocd"),
     "cert-manager": ("homeserver", "cert-manager"),
     "dex": ("homeserver", "dex"),
+    "gitlab": ("homeserver", "gitlab"),
     "monitoring": ("homeserver", "monitoring"),
     "website": ("homeserver-cv", "chart"),
 }
@@ -23,7 +24,8 @@ ORG = "jonesextra"
 DEX = "https://dex.tilheini.ch"
 ARGO = "https://argocd.tilheini.ch"
 GRAFANA = "https://grafana.tilheini.ch"
-HOSTS = {"homeserver": (ARGO, DEX, GRAFANA), "homeserver-cv": ("https://tilheini.ch",)}
+GITLAB = "https://gitlab.tilheini.ch"
+HOSTS = {"homeserver": (ARGO, DEX, GITLAB, GRAFANA), "homeserver-cv": ("https://tilheini.ch",)}
 CALLBACKS = {
     "argocd": {ARGO + "/auth/callback", "http://localhost:8085/auth/callback"},
     "grafana": {GRAFANA + "/login/generic_oauth"},
@@ -163,6 +165,21 @@ def volumes(docs):
                     f"{name} mounts a PersistentVolumeClaim and must use the Recreate strategy with one replica")
 
 
+def gitlab(docs):
+    ingress = docs["Ingress gitlab/gitlab"]["spec"]
+    host = GITLAB.removeprefix("https://")
+    require(ingress.get("tls") == [{"hosts": [host], "secretName": "gitlab-tls"}]
+            and [rule.get("host") for rule in ingress["rules"]] == [host],
+            "GitLab must serve its public hostname over TLS")
+    claim = docs["PersistentVolumeClaim gitlab/gitlab"]["metadata"]
+    options = (claim.get("annotations") or {}).get("argocd.argoproj.io/sync-options", "").split(",")
+    require({"Prune=false", "Delete=false"} <= set(options), "retain GitLab data on prune and deletion")
+    pod = docs["Deployment gitlab/gitlab"]["spec"]["template"]["spec"]
+    require(pod.get("automountServiceAccountToken") is False
+            and any(v.get("persistentVolumeClaim", {}).get("claimName") == "gitlab" for v in pod.get("volumes", [])),
+            "GitLab needs its retained claim and no API token")
+
+
 def worlds(docs):
     for name, obj in docs.items():
         if obj["kind"] == "PersistentVolumeClaim":
@@ -219,6 +236,7 @@ def check(repo, docs, base):
         applications(docs)
         argocd_access(docs)
         dex(docs)
+        gitlab(docs)
         monitoring(docs)
 
 

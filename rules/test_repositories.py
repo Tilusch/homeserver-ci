@@ -95,14 +95,22 @@ MONITORING = {
 
 
 def homeserver():
-    return {**argocd(), **dex(), **issuers(), "Ingress monitoring/grafana": ingress(integrations.GRAFANA), **MONITORING}
+    web = ingress(integrations.GITLAB)
+    web["spec"]["tls"] = [{"hosts": ["gitlab.tilheini.ch"], "secretName": "gitlab-tls"}]
+    pod = {"automountServiceAccountToken": False, "containers": [], "volumes": [{"persistentVolumeClaim": {"claimName": "gitlab"}}]}
+    return {**argocd(), **dex(), **issuers(), "Ingress monitoring/grafana": ingress(integrations.GRAFANA), **MONITORING,
+            "Ingress gitlab/gitlab": web,
+            "PersistentVolumeClaim gitlab/gitlab": {"kind": "PersistentVolumeClaim", "metadata": {
+                "annotations": {"argocd.argoproj.io/sync-options": "Prune=false,Delete=false"}}},
+            "Deployment gitlab/gitlab": {"kind": "Deployment", "spec": {
+                "strategy": {"type": "Recreate"}, "template": {"spec": pod}}}}
 
 
 class Repositories(unittest.TestCase):
     def setUp(self):
         folder = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(contextlib.chdir(folder))
-        for chart in ("argocd", "cert-manager", "dex", "monitoring", "chart", "charts/vintage-story"):
+        for chart in ("argocd", "cert-manager", "dex", "gitlab", "monitoring", "chart", "charts/vintage-story"):
             Path(chart).mkdir(parents=True, exist_ok=True)
             Path(chart, "Chart.yaml").touch()
         # In CI the tests see the description of the current pull request.
@@ -150,6 +158,12 @@ class Repositories(unittest.TestCase):
                 "/ConfigMap argocd~1argocd-cm/data/users.anonymous.enabled": "true",
                 "/ConfigMap argocd~1argocd-cmd-params-cm/data/server.disable.auth": "true",
                 "/Ingress argocd~1ui/spec/rules": [], "/Ingress dex~1dex/spec/rules": [], "/Ingress monitoring~1grafana/spec/rules": [],
+                "/Application argocd~1gitlab/spec/source/path": "other",
+                "/Ingress gitlab~1gitlab" + issuer: "letsencrypt-staging",
+                "/Ingress gitlab~1gitlab/spec/rules": [], "/Ingress gitlab~1gitlab/spec/tls": [],
+                "/PersistentVolumeClaim gitlab~1gitlab/metadata/annotations": {},
+                "/Deployment gitlab~1gitlab/spec/template/spec/volumes": [],
+                "/Deployment gitlab~1gitlab/spec/template/spec/automountServiceAccountToken": True,
                 "/Ingress dex~1dex" + issuer: "letsencrypt-staging"}),
             ("homeserver", homeserver(), {"/ConfigMap argocd~1argocd-cm/data/oidc.config": "{clientID: argocd, issuer: other}"}),
             ("homeserver", homeserver(), {f"/ClusterIssuer -~1{name}/spec/acme/server": "https://other" for name in integrations.ISSUERS}),
@@ -185,7 +199,7 @@ class Repositories(unittest.TestCase):
         Path("chart/Chart.yaml").unlink()
         with self.assertRaisesRegex(SystemExit, "chart path"):
             self.check("homeserver-cv", docs)
-        for chart in ("argocd", "cert-manager", "dex", "monitoring"):
+        for chart in ("argocd", "cert-manager", "dex", "gitlab", "monitoring"):
             Path(chart, "Chart.yaml").unlink()
             with self.subTest(missing=chart), self.assertRaisesRegex(SystemExit, "chart path"):
                 self.check("homeserver", homeserver())
