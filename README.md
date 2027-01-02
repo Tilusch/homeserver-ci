@@ -56,8 +56,24 @@ Read [AGENTS.md](AGENTS.md) before making changes. The `template` job uses [the 
 | Integration checks | [integrations.py](rules/integrations.py) checks repository-specific expectations, including the cluster, namespace, release name and chart path used by each Application, sign-in callbacks, Prometheus discovery, issuers and game mods. |
 | OpenCode | Both hosts require production TLS on Traefik's `websecure` entry point. The browser at `opencode.tilheini.ch` goes through OAuth2 Proxy on port 4180 with the Dex client, callback and owner email file. Only `/api` and `/auth/connect` on `opencode-app.tilheini.ch` go directly to `opencode:4096` for native app password authentication. |
 | Protected settings | [integrations.py](rules/integrations.py) also rejects these mistakes, whatever the PR declares. Dex signs in only members of the GitHub organization, without local passwords. Argo CD requires a sign-in and its `policy.default` is at most `role:readonly`. Grafana has no anonymous access in `grafana.ini` or `env`. A Deployment with a PersistentVolumeClaim uses `Recreate` and one replica. Game volumes keep `Prune=false,Delete=false` and the games ApplicationSet keeps `preserveResourcesOnDeletion`. Other ways to open access, such as `policy.csv`, extra flags or `envFrom`, only appear in the report. |
+| Permissions and isolation | [integrations.py](rules/integrations.py) also rejects wildcard permissions, broad bindings, a lower Pod Security level and namespaces without a default deny. See [Permissions and isolation](#permissions-and-isolation). |
 
 Here the [workflow](.github/workflows/helm-template.yaml) compares the [valid fixture](rules/fixtures/valid.yaml) at both revisions. It contains a Widget CRD, a Widget and a Deployment. Their presence is checked explicitly. Python tests and [end-to-end checks](rules/selftest.sh) exercise failures including unknown fields, unavailable schemas, bad base revisions, a render command that hides objects and a synthetic token removed from the latest commit but present in history. Consumer PRs render their actual workloads.
+
+### Permissions and isolation
+
+These checks fail whatever the PR declares, and list every problem at once.
+
+| Check | What fails |
+| --- | --- |
+| Permissions | A Role or ClusterRole with `*` in its API groups, resources, verbs or URLs. `WILDCARDS` lists the exact rules that Argo CD and Dex need. |
+| Bindings | A binding to a user or group, to a role that the repository doesn't render, such as `cluster-admin`, or of a role in `WILDCARDS` to another service account. |
+| Pod Security | An Application below its level in `POD_SECURITY`, or a rendered Namespace, because it overrides that level. A stricter level passes. |
+| Network policies | A namespace with pods but without a policy that selects every pod for incoming and outgoing traffic. A policy that opens every pod to every peer on every port also fails, for example with `0.0.0.0/0` or an empty `namespaceSelector`. |
+
+To allow an exception, change `WILDCARDS` or `POD_SECURITY` here first and explain it in the README of the consumer. A chart update that changes one of the listed wildcard rules fails until then. Named permissions, such as reading Secrets, and all other peers and ports of a policy only appear in the report.
+
+The checks are our own because the exceptions depend on single rules and service accounts of upstream charts. Linters such as kube-linter skip a check for a whole object, not for a single rule.
 
 ## Expected changes
 
