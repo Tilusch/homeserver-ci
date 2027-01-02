@@ -100,12 +100,19 @@ MONITORING = {
 }
 
 
-def opencode():
-    host = "opencode.tilheini.ch"
+def opencode_ingress(host, paths, service, port):
     route = ingress("https://" + host)
+    route["metadata"]["annotations"].update({"traefik.ingress.kubernetes.io/router.entrypoints": "websecure",
+                                              "traefik.ingress.kubernetes.io/router.tls": "true"})
+    route["spec"]["ingressClassName"] = "traefik"
     route["spec"]["tls"] = [{"hosts": [host]}]
-    backend = {"name": "opencode-gateway", "port": {"number": 4180}}
-    route["spec"]["rules"][0]["http"] = {"paths": [{"path": "/", "pathType": "Prefix", "backend": {"service": backend}}]}
+    route["spec"]["rules"][0]["http"] = {"paths": [
+        {"path": path, "pathType": "Prefix", "backend": {"service": {"name": service, "port": {"number": port}}}}
+        for path in paths]}
+    return route
+
+
+def opencode():
     labels = {"app": "opencode-gateway"}
     main = {"name": "main", "ports": [{"name": "http", "containerPort": 4180}],
             "args": ["--alpha-config=/etc/opencode-access/proxy.yaml", "--authenticated-emails-file=/etc/opencode-access/owner-email",
@@ -113,7 +120,8 @@ def opencode():
     proxy = {"providers": [{"provider": "oidc", "clientID": "opencode", "clientSecretFile": "/etc/opencode-access/client-secret",
                             "oidcConfig": {"issuerURL": integrations.DEX}}],
              "upstreamConfig": {"upstreams": [{"uri": "http://opencode:4096", "path": "/"}]}}
-    return {"Ingress opencode/opencode": route,
+    return {"Ingress opencode/opencode": opencode_ingress("opencode.tilheini.ch", ["/"], "opencode-gateway", 4180),
+            "Ingress opencode/opencode-app": opencode_ingress("opencode-app.tilheini.ch", ["/api", "/auth/connect"], "opencode", 4096),
             "ConfigMap opencode/opencode-gateway": {"kind": "ConfigMap", "data": {"proxy.yaml": json.dumps(proxy)}},
             "Service opencode/opencode": {"kind": "Service", "metadata": {"name": "opencode"},
                 "spec": {"type": "ClusterIP", "ports": [{"port": 4096}]}},
@@ -163,7 +171,7 @@ class Repositories(unittest.TestCase):
             with self.subTest(path=path), self.assertRaises(SystemExit):
                 integrations.applications(JsonPointer(path).set(docs, value, inplace=False))
 
-    def test_opencode_requires_the_gateway_on_every_path(self):
+    def test_opencode_requires_the_gateway_on_every_browser_path(self):
         docs = homeserver()
         route = "/Ingress opencode~1opencode/spec"
         paths = route + "/rules/0/http/paths"
@@ -187,6 +195,29 @@ class Repositories(unittest.TestCase):
         JsonPointer(paths + "/0/backend/service/port").set(docs, {"name": "http"})
         JsonPointer(service + "/ports/0/targetPort").set(docs, "http")
         self.check("homeserver", docs)
+
+    def test_opencode_native_app_allows_only_the_password_protected_api_and_connect_paths(self):
+        docs = homeserver()
+        route = "/Ingress opencode~1opencode-app"
+        paths = route + "/spec/rules/0/http/paths"
+        annotations = route + "/metadata/annotations/"
+        changes = {
+            annotations + "cert-manager.io~1cluster-issuer": "letsencrypt-staging",
+            annotations + "traefik.ingress.kubernetes.io~1router.entrypoints": "web",
+            annotations + "traefik.ingress.kubernetes.io~1router.tls": "false",
+            route + "/spec/tls/0/hosts": ["opencode.tilheini.ch"],
+            route + "/spec/rules/0/host": "opencode.tilheini.ch",
+            paths + "/0/path": "/", paths + "/1/path": "/auth", paths + "/0/pathType": "Exact",
+            paths + "/0/backend/service/name": "opencode-gateway", paths + "/1/backend/service/port": {"number": 4180},
+            paths + "/-": {"path": "/", "pathType": "Prefix", "backend": {"service": {"name": "opencode", "port": {"number": 4096}}}},
+            "/Ingress other~1alternate": ingress(integrations.OPENCODE_APP),
+        }
+        for pointer, value in changes.items():
+            with self.subTest(pointer=pointer), self.assertRaises(SystemExit):
+                self.check("homeserver", JsonPointer(pointer).set(docs, value, inplace=False))
+        del docs["Ingress opencode/opencode-app"]
+        with self.assertRaisesRegex(SystemExit, "missing Ingress"):
+            self.check("homeserver", docs)
 
     def test_opencode_gateway_matches_the_dex_issuer_and_internal_service(self):
         docs = homeserver()

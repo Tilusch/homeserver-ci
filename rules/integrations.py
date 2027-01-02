@@ -25,8 +25,9 @@ DEX = "https://dex.tilheini.ch"
 ARGO = "https://argocd.tilheini.ch"
 GRAFANA = "https://grafana.tilheini.ch"
 OPENCODE = "https://opencode.tilheini.ch"
+OPENCODE_APP = "https://opencode-app.tilheini.ch"
 OPENCODE_CALLBACK = OPENCODE + "/oauth2/callback"
-HOSTS = {"homeserver": (ARGO, DEX, GRAFANA, OPENCODE), "homeserver-cv": ("https://tilheini.ch",)}
+HOSTS = {"homeserver": (ARGO, DEX, GRAFANA, OPENCODE, OPENCODE_APP), "homeserver-cv": ("https://tilheini.ch",)}
 CALLBACKS = {
     "argocd": {ARGO + "/auth/callback", "http://localhost:8085/auth/callback"},
     "grafana": {GRAFANA + "/login/generic_oauth"},
@@ -133,12 +134,37 @@ def dex(docs):
             f"Dex may only sign in members of the GitHub organization {ORG}")
 
 
+def opencode_routes(docs):
+    expected = {
+        "Ingress opencode/opencode": (OPENCODE, {"/"}, "opencode-gateway", 4180),
+        "Ingress opencode/opencode-app": (OPENCODE_APP, {"/api", "/auth/connect"}, "opencode", 4096),
+    }
+    hosts = {url.removeprefix("https://") for url, *_ in expected.values()}
+    routes = {name for name, obj in docs.items() if obj["kind"] == "Ingress" and (
+        name.startswith("Ingress opencode/") or any(rule.get("host") in hosts for rule in obj["spec"].get("rules", [])))}
+    require(routes == expected.keys(), "OpenCode must have only the browser and native app Ingresses")
+    for name, (url, prefixes, service, port) in expected.items():
+        host = url.removeprefix("https://")
+        annotations = docs[name]["metadata"]["annotations"]
+        ingress = docs[name]["spec"]
+        rules, tls = ingress["rules"], ingress.get("tls", [])
+        require(ingress.get("ingressClassName") == "traefik" and not ingress.get("defaultBackend")
+                and annotations.get("traefik.ingress.kubernetes.io/router.entrypoints") == "websecure"
+                and annotations.get("traefik.ingress.kubernetes.io/router.tls") == "true"
+                and len(tls) == 1 and tls[0]["hosts"] == [host] and len(rules) == 1 and rules[0]["host"] == host,
+                f"serve {name} only on {url} via websecure")
+        paths = rules[0]["http"]["paths"]
+        require(len(paths) == len(prefixes) and {p["path"] for p in paths} == prefixes,
+                f"{url} must serve only {', '.join(sorted(prefixes))}")
+        ports = docs[f"Service opencode/{service}"]["spec"]["ports"]
+        backends = [{"number": port}] + [{"name": p["name"]} for p in ports if p["port"] == port and "name" in p]
+        require(all(p["pathType"] == "Prefix" and p["backend"]["service"]["name"] == service
+                    and p["backend"]["service"]["port"] in backends for p in paths),
+                f"route {url} only to {service} on port {port} using Prefix paths")
+
+
 def opencode(docs):
-    host = OPENCODE.removeprefix("https://")
-    routes = [name for name, obj in docs.items() if obj["kind"] == "Ingress" and (
-        name.startswith("Ingress opencode/") or any(rule.get("host") == host for rule in obj["spec"].get("rules", [])))]
-    require(routes == ["Ingress opencode/opencode"], "OpenCode must have a single Ingress")
-    ingress = docs[routes[0]]["spec"]
+    opencode_routes(docs)
     deployment = docs["Deployment opencode/opencode-gateway"]["spec"]
     pod = deployment["template"]
     service = docs["Service opencode/opencode-gateway"]["spec"]
@@ -151,15 +177,6 @@ def opencode(docs):
     ports = [p for p in service["ports"] if p["port"] == 4180 and p.get("protocol", "TCP") == "TCP"]
     require(len(ports) == 1 and ports[0].get("targetPort", 4180) in {4180, *targets},
             "the OAuth2 Proxy Service must forward TCP port 4180 to the gateway")
-    rules = ingress["rules"]
-    require(len(rules) == 1 and rules[0]["host"] == host and not ingress.get("defaultBackend")
-            and any(host in tls["hosts"] for tls in ingress.get("tls", [])), "serve OpenCode only on its TLS host")
-    paths = rules[0]["http"]["paths"]
-    backends = [{"number": 4180}] + [{"name": p["name"]} for p in ports if "name" in p]
-    require(len(paths) == 1 and paths[0]["path"] == "/" and paths[0]["pathType"] == "Prefix"
-            and paths[0]["backend"]["service"]["name"] == "opencode-gateway"
-            and paths[0]["backend"]["service"]["port"] in backends,
-            "route OpenCode only through the OAuth2 Proxy gateway on port 4180")
     args = main["args"]
     required = {"--alpha-config=/etc/opencode-access/proxy.yaml", "--redirect-url=" + OPENCODE_CALLBACK,
                 "--authenticated-emails-file=/etc/opencode-access/owner-email"}
