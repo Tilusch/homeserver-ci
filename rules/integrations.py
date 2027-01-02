@@ -41,13 +41,19 @@ def applications(docs):
     require({name for name in docs if name.startswith(("Application ", "ApplicationSet "))} == expected_apps,
             "check the list of Argo CD applications and their sources in integrations.py")
     for app, (repo, path) in apps.items():
-        source = docs[f"Application argocd/{app}"]["spec"]["source"]
+        spec = docs[f"Application argocd/{app}"]["spec"]
+        render_target(spec, app, "argocd" if app == "root" else app)
+        source = spec["source"]
         expected = f"https://github.com/Tilusch/{repo}.git"
         require((source["repoURL"], source["targetRevision"], source["path"]) == (expected, "main", path),
                 f"{app} must read {expected} at main, path {path}")
     games = docs["ApplicationSet argocd/games"]["spec"]
     git = games["generators"][0]["git"]
-    source = games["template"]["spec"]["source"]
+    template = games["template"]
+    game = "{{.path.basename}}"
+    require(template.get("metadata", {}).get("name") == game, "name each game Application after its game directory")
+    render_target(template["spec"], "games", game)
+    source = template["spec"]["source"]
     require(git["repoURL"] == source["repoURL"] == "https://github.com/Tilusch/homeserver-games.git"
             and git["revision"] == source["targetRevision"] == "main"
             and git["directories"] == [{"path": "games/*"}]
@@ -56,6 +62,21 @@ def applications(docs):
             "games must pair each games/<name>/values.yaml with charts/<name> on main")
     require((games.get("syncPolicy") or {}).get("preserveResourcesOnDeletion") is True,
             "the games ApplicationSet must keep worlds when a game folder disappears (preserveResourcesOnDeletion)")
+
+
+def render_target(spec, app, namespace):
+    destination = spec.get("destination") or {}
+    require(destination.get("server") == "https://kubernetes.default.svc" and not destination.get("name"),
+            f"{app} must target the local Kubernetes API server")
+    require(destination.get("namespace") == namespace, f"{app} must deploy to namespace {namespace}")
+    require(not spec.get("sources"), f"{app} must use the single source checked in CI")
+    helm = spec["source"].get("helm") or {}
+    if app == "root":
+        require(not helm, "root reads the apps directory without Helm")
+        return
+    require(helm.get("releaseName") == namespace, f"{app} must use the Helm release name {namespace} rendered in CI")
+    if app != "games":
+        require(not helm.get("valueFiles"), f"{app} must use the chart values rendered in CI")
 
 
 def issuers(docs):
