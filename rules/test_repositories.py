@@ -23,6 +23,28 @@ def ingress(url, issuer="letsencrypt-prod"):
             "spec": {"rules": [{"host": url.removeprefix("https://")}]}}
 
 
+def app(name, source):
+    labels = {"pod-security.kubernetes.io/enforce": integrations.POD_SECURITY.get(name)}
+    return {"source": source, "syncPolicy": {"managedNamespaceMetadata": {"labels": labels}}}
+
+
+def default_deny(namespace=None):
+    return {"kind": "NetworkPolicy", "metadata": {"namespace": namespace},
+            "spec": {"podSelector": {}, "policyTypes": ["Ingress", "Egress"]}}
+
+
+def role(name):
+    """A role that upstream needs, its binding and a role with named permissions."""
+    kind, _, key = name.partition(" ")
+    namespace, _, short = key.partition("/")
+    account, rules = integrations.WILDCARDS[name]
+    owner, _, user = account.partition("/")
+    return {name: {"kind": kind, "metadata": {}, "rules": [*rules, {"apiGroups": [""], "resources": ["pods"], "verbs": ["get"]}]},
+            f"{kind}Binding {key}": {"kind": f"{kind}Binding", "metadata": {"namespace": namespace.strip("-")},
+                                     "roleRef": {"kind": kind, "name": short},
+                                     "subjects": [{"kind": "ServiceAccount", "namespace": owner, "name": user}]}}
+
+
 def argocd():
     docs = argo_sources()
     server = "https://kubernetes.default.svc"
@@ -44,12 +66,12 @@ def argo_sources():
     git = {"repoURL": GITHUB.format("homeserver-games"), "revision": "main", "directories": [{"path": "games/*"}]}
     sources = {name: ("homeserver", name) for name in PLATFORM_CHARTS}
     sources.update(website=("homeserver-cv", "chart"), root=("homeserver", "apps"))
-    docs = {f"Application argocd/{name}": {"kind": "Application", "spec": {"source": {
-        "repoURL": GITHUB.format(repo), "targetRevision": "main", "path": path}}}
+    docs = {f"Application argocd/{name}": {"kind": "Application", "spec": app(name, {
+        "repoURL": GITHUB.format(repo), "targetRevision": "main", "path": path})}
         for name, (repo, path) in sources.items()}
     return {**docs, "Ingress argocd/ui": ingress(integrations.ARGO),
             "ApplicationSet argocd/games": {"kind": "ApplicationSet", "spec": {
-                "generators": [{"git": git}], "template": {"spec": {"source": source}},
+                "generators": [{"git": git}], "template": {"spec": app("games", source)},
                 "syncPolicy": {"preserveResourcesOnDeletion": True}}},
             "ConfigMap argocd/argocd-rbac-cm": {"kind": "ConfigMap", "data": {"policy.default": ""}},
             "ConfigMap argocd/argocd-cmd-params-cm": {"kind": "ConfigMap", "data": {"server.insecure": "true"}},
@@ -82,13 +104,15 @@ def games():
     return {"ConfigMap -/vintage-story-config": {"kind": "ConfigMap", "data": {"mods.json": '[{"id": "one"}]'}},
             "PersistentVolumeClaim -/world": {"kind": "PersistentVolumeClaim", "metadata": {
                 "annotations": {"argocd.argoproj.io/sync-options": "Prune=false,Delete=false"}}},
-            "Deployment -/game": {"kind": "Deployment", "spec": {
+            "NetworkPolicy -/vintage-story": default_deny(),
+            "Deployment -/game": {"kind": "Deployment", "metadata": {}, "spec": {
                 "strategy": {"type": "Recreate"}, "template": {"spec": {"volumes": volumes}}}}}
 
 
 MONITORING = {
-    "Prometheus monitoring/prom": {"kind": "Prometheus"},
-    "Deployment monitoring/grafana": {"kind": "Deployment", "spec": {"template": {"spec": {
+    "Prometheus monitoring/prom": {"kind": "Prometheus", "metadata": {"namespace": "monitoring"}},
+    "NetworkPolicy monitoring/default-deny": default_deny("monitoring"),
+    "Deployment monitoring/grafana": {"kind": "Deployment", "metadata": {"namespace": "monitoring"}, "spec": {"template": {"spec": {
         "containers": [{"name": "grafana", "env": [{"name": "POD_IP"}]}, {"name": "sidecar"}]}}}},
     "Service monitoring/prom": {"kind": "Service", "metadata": {"name": "prom"}, "spec": {
         "selector": {"operator.prometheus.io/name": "prom"}, "ports": [{"name": "http-web", "port": 9090}]}},
@@ -125,7 +149,9 @@ def opencode():
             "ConfigMap opencode/opencode-gateway": {"kind": "ConfigMap", "data": {"proxy.yaml": json.dumps(proxy)}},
             "Service opencode/opencode": {"kind": "Service", "metadata": {"name": "opencode"},
                 "spec": {"type": "ClusterIP", "ports": [{"port": 4096}]}},
-            "Deployment opencode/opencode-gateway": {"kind": "Deployment", "spec": {"selector": {"matchLabels": labels},
+            "NetworkPolicy opencode/default-deny": default_deny("opencode"),
+            "Deployment opencode/opencode-gateway": {"kind": "Deployment", "metadata": {"namespace": "opencode"},
+                "spec": {"selector": {"matchLabels": labels},
                 "template": {"metadata": {"labels": labels}, "spec": {"containers": [main]}}}},
             "Service opencode/opencode-gateway": {"kind": "Service", "metadata": {"name": "opencode-gateway"},
                 "spec": {"selector": labels, "ports": [{"port": 4180, "name": "http", "targetPort": 4180}]}}}
@@ -136,10 +162,12 @@ def homeserver():
     web["spec"]["tls"] = [{"hosts": ["gitlab.tilheini.ch"], "secretName": "gitlab-tls"}]
     pod = {"automountServiceAccountToken": False, "containers": [], "volumes": [{"persistentVolumeClaim": {"claimName": "gitlab"}}]}
     return {**argocd(), **dex(), **issuers(), **opencode(), "Ingress monitoring/grafana": ingress(integrations.GRAFANA), **MONITORING,
+            **{name: obj for key in integrations.WILDCARDS for name, obj in role(key).items()},
+            "NetworkPolicy gitlab/default-deny": default_deny("gitlab"),
             "Ingress gitlab/gitlab": web,
             "PersistentVolumeClaim gitlab/gitlab": {"kind": "PersistentVolumeClaim", "metadata": {
                 "annotations": {"argocd.argoproj.io/sync-options": "Prune=false,Delete=false"}}},
-            "Deployment gitlab/gitlab": {"kind": "Deployment", "spec": {
+            "Deployment gitlab/gitlab": {"kind": "Deployment", "metadata": {"namespace": "gitlab"}, "spec": {
                 "strategy": {"type": "Recreate"}, "template": {"spec": pod}}}}
 
 
@@ -296,6 +324,82 @@ class Repositories(unittest.TestCase):
             for pointer, value in breaks.items():
                 with self.subTest(repo=repo, pointer=pointer), self.assertRaises(SystemExit):
                     self.check(repo, JsonPointer(pointer).set(copy.deepcopy(docs), value, inplace=False))
+
+    def test_access_stays_limited(self):
+        admin = {"apiGroups": ["*"], "resources": ["*"], "verbs": ["*"]}
+        server, dex_role = "/ClusterRole -~1argocd-server", "/Role dex~1dex"
+        controller, binding = "/ClusterRoleBinding -~1argocd-application-controller", "/RoleBinding dex~1dex"
+        policy, level = "/NetworkPolicy monitoring~1default-deny/spec", "syncPolicy/managedNamespaceMetadata/labels/pod-security.kubernetes.io~1enforce"
+        everyone = {"kind": "Group", "name": "system:authenticated"}
+        other = {"kind": "ServiceAccount", "namespace": "monitoring", "name": "grafana"}
+        cases = (
+            (f"{server}/rules/0", admin, "argocd-server has the wildcard rule"),
+            (f"{dex_role}/rules/1/verbs", ["*"], "dex has the wildcard rule"),
+            (f"{dex_role}/rules/1/resources", ["pods/*"], "dex has the wildcard rule"),
+            ("/ClusterRole -~1new", {"kind": "ClusterRole", "rules": [admin]}, "new has the wildcard rule"),
+            (f"{dex_role}/aggregationRule", {"clusterRoleSelectors": [{}]}, "collects the rules"),
+            (f"{binding}/roleRef", {"kind": "ClusterRole", "name": "cluster-admin"}, "grants ClusterRole cluster-admin"),
+            (f"{binding}/metadata/namespace", "monitoring", "grants Role dex"),
+            (f"{binding}/subjects/0", everyone, "Group system:authenticated"),
+            (f"{controller}/subjects/0", other, "monitoring/grafana. Only argocd/argocd-application-controller"),
+            (f"{policy}/podSelector", {"matchLabels": {"app": "x"}}, "monitoring runs Prometheus monitoring/prom"),
+            (f"{policy}/policyTypes", ["Ingress"], "without a default deny"),
+            *((f"{policy}/{key}", [rule], "to every peer") for key, rule in (
+                ("egress", {}), ("ingress", {"from": []}), ("ingress", {"from": [{}]}), ("egress", {"to": [{}]}),
+                ("egress", {"to": [{"ipBlock": {"cidr": "0.0.0.0/0"}}]}), ("ingress", {"from": [{"ipBlock": {"cidr": "::/0"}}]}),
+                ("ingress", {"from": [{"namespaceSelector": {}}]}), ("ingress", {"from": [{"namespaceSelector": {}, "podSelector": {}}]}),
+                ("ingress", {"from": [{"podSelector": {}}, {"namespaceSelector": {}}]}),
+                ("egress", {"ports": [{"protocol": "TCP"}]}), ("egress", {"ports": [{"port": 443}, {"protocol": "UDP"}]}))),
+            ("/Namespace -~1dex", {"kind": "Namespace"}, "overrides the Pod Security level"),
+            (f"/Application argocd~1argocd/spec/{level}", "privileged", "needs restricted or stricter"),
+            (f"/Application argocd~1dex/spec/{level}", None, "level None, but needs baseline"),
+            (f"/Application argocd~1gitlab/spec/{level}", "privileged", "gitlab sets"),
+            (f"/Application argocd~1opencode/spec/{level}", "baseline", "opencode sets"),
+            ("/Application argocd~1website/spec/syncPolicy", None, "website sets"),
+            (f"/ApplicationSet argocd~1games/spec/template/spec/{level}", "privileged", "games sets"),
+        )
+        self.check("homeserver", homeserver())
+        for pointer, value, reason in cases:
+            docs = JsonPointer(pointer).set(copy.deepcopy(homeserver()), value, inplace=False)
+            with self.subTest(pointer=pointer, value=value), self.assertRaisesRegex(SystemExit, reason):
+                self.check("homeserver", docs)
+        for pointer, value in ((f"/Application argocd~1dex/spec/{level}", "restricted"),
+                               (f"{policy}/egress", [
+                                   {"ports": [{"port": 443}]}, {"to": [{"podSelector": {}}]},
+                                   {"to": [{"namespaceSelector": {}, "podSelector": {"matchLabels": {"app": "x"}}}]},
+                                   {"to": [{"namespaceSelector": {"matchLabels": {"name": "x"}}}]},
+                                   {"to": [{"ipBlock": {"cidr": "0.0.0.0/0", "except": ["10.0.0.0/8"]}}]},
+                                   {"to": [{"ipBlock": {"cidr": "10.0.0.0/8"}}]}]),
+                               (f"{dex_role}/rules/1/resourceNames", ["issuers.cert-manager.io/*"])):
+            with self.subTest(allowed=pointer):
+                self.check("homeserver", JsonPointer(pointer).set(homeserver(), value, inplace=False))
+
+    def test_operator_workloads_need_isolation_without_rendered_statefulsets(self):
+        for kind in ("Alertmanager", "Prometheus"):
+            docs = {f"{kind} monitoring/example": {"kind": kind, "metadata": {"namespace": "monitoring"}}}
+            with self.subTest(kind=kind):
+                self.assertIn("without a default deny", next(integrations.network_policies(docs)))
+                docs["NetworkPolicy monitoring/default-deny"] = default_deny("monitoring")
+                self.assertEqual(list(integrations.network_policies(docs)), [])
+
+    def test_every_access_problem_is_reported_at_once(self):
+        docs = homeserver()
+        docs["RoleBinding dex/dex"]["roleRef"] = {"kind": "ClusterRole", "name": "cluster-admin"}
+        docs["Application argocd/argocd"]["spec"]["syncPolicy"] = {}
+        del docs["NetworkPolicy monitoring/default-deny"]
+        with self.assertRaisesRegex(SystemExit, "(?s)cluster-admin.*default deny.*argocd sets"):
+            self.check("homeserver", docs)
+
+    def test_each_game_and_the_website_deny_traffic_by_default(self):
+        website = {"Ingress website/web": ingress("https://tilheini.ch"), "Deployment -/website": {
+            "kind": "Deployment", "metadata": {}, "spec": {"template": {"spec": {}}}}}
+        self.check("homeserver-cv", {**website, "NetworkPolicy -/website": default_deny()})
+        with self.assertRaisesRegex(SystemExit, "default deny"):
+            self.check("homeserver-cv", website)
+        docs = {**games(), "NetworkPolicy -/other": default_deny()}
+        docs["NetworkPolicy -/vintage-story"]["spec"]["policyTypes"] = ["Egress"]
+        with self.assertRaisesRegex(SystemExit, "vintage-story must select every pod"):
+            self.check("homeserver-games", docs)
 
     def test_the_chart_stays_where_argocd_reads_it(self):
         docs = {"Ingress website/web": ingress("https://tilheini.ch")}
