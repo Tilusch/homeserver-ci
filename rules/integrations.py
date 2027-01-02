@@ -17,6 +17,7 @@ CHARTS = {
     "dex": ("homeserver", "dex"),
     "gitlab": ("homeserver", "gitlab"),
     "monitoring": ("homeserver", "monitoring"),
+    "opencode": ("homeserver", "opencode"),
     "website": ("homeserver-cv", "chart"),
 }
 ISSUERS = {"letsencrypt-prod": "acme-v02", "letsencrypt-staging": "acme-staging-v02"}
@@ -25,10 +26,14 @@ DEX = "https://dex.tilheini.ch"
 ARGO = "https://argocd.tilheini.ch"
 GRAFANA = "https://grafana.tilheini.ch"
 GITLAB = "https://gitlab.tilheini.ch"
-HOSTS = {"homeserver": (ARGO, DEX, GITLAB, GRAFANA), "homeserver-cv": ("https://tilheini.ch",)}
+OPENCODE = "https://opencode.tilheini.ch"
+OPENCODE_APP = "https://opencode-app.tilheini.ch"
+OPENCODE_CALLBACK = OPENCODE + "/oauth2/callback"
+HOSTS = {"homeserver": (ARGO, DEX, GITLAB, GRAFANA, OPENCODE, OPENCODE_APP), "homeserver-cv": ("https://tilheini.ch",)}
 CALLBACKS = {
     "argocd": {ARGO + "/auth/callback", "http://localhost:8085/auth/callback"},
     "grafana": {GRAFANA + "/login/generic_oauth"},
+    "opencode": {OPENCODE_CALLBACK},
 }
 
 
@@ -118,7 +123,10 @@ def dex(docs):
     require(config["issuer"] == DEX, "Dex issuer differs from the consumer URLs")
     clients = config["staticClients"]
     require(len(clients) == len(CALLBACKS) and {c["id"]: set(c["redirectURIs"]) for c in clients} == CALLBACKS,
-            "Dex clients and callbacks must match Argo CD, its CLI and Grafana")
+            "Dex clients and callbacks must match Argo CD, its CLI, Grafana and OpenCode")
+    require(any(c["id"] == "opencode" and c.get("secretEnv") == "OPENCODE_CLIENT_SECRET"
+                and not c.get("public") and "secret" not in c for c in clients),
+            "Dex must read the OpenCode client secret from OPENCODE_CLIENT_SECRET")
     require(any(c["type"] == "github" and c["config"]["redirectURI"] == DEX + "/callback"
                 for c in config["connectors"]), "GitHub sign-in must return to the Dex callback")
     # The report redacts this Secret, so it cannot show a lost restriction.
@@ -126,6 +134,71 @@ def dex(docs):
                 for c in config["connectors"])
             and not config.get("enablePasswordDB") and not config.get("staticPasswords"),
             f"Dex may only sign in members of the GitHub organization {ORG}")
+
+
+def opencode_routes(docs):
+    expected = {
+        "Ingress opencode/opencode": (OPENCODE, {"/"}, "opencode-gateway", 4180),
+        "Ingress opencode/opencode-app": (OPENCODE_APP, {"/api", "/auth/connect"}, "opencode", 4096),
+    }
+    hosts = {url.removeprefix("https://") for url, *_ in expected.values()}
+    routes = {name for name, obj in docs.items() if obj["kind"] == "Ingress" and (
+        name.startswith("Ingress opencode/") or any(rule.get("host") in hosts for rule in obj["spec"].get("rules", [])))}
+    require(routes == expected.keys(), "OpenCode must have only the browser and native app Ingresses")
+    for name, (url, prefixes, service, port) in expected.items():
+        host = url.removeprefix("https://")
+        annotations = docs[name]["metadata"]["annotations"]
+        ingress = docs[name]["spec"]
+        rules, tls = ingress["rules"], ingress.get("tls", [])
+        require(ingress.get("ingressClassName") == "traefik" and not ingress.get("defaultBackend")
+                and annotations.get("traefik.ingress.kubernetes.io/router.entrypoints") == "websecure"
+                and annotations.get("traefik.ingress.kubernetes.io/router.tls") == "true"
+                and len(tls) == 1 and tls[0]["hosts"] == [host] and len(rules) == 1 and rules[0]["host"] == host,
+                f"serve {name} only on {url} via websecure")
+        paths = rules[0]["http"]["paths"]
+        require(len(paths) == len(prefixes) and {p["path"] for p in paths} == prefixes,
+                f"{url} must serve only {', '.join(sorted(prefixes))}")
+        ports = docs[f"Service opencode/{service}"]["spec"]["ports"]
+        backends = [{"number": port}] + [{"name": p["name"]} for p in ports if p["port"] == port and "name" in p]
+        require(all(p["pathType"] == "Prefix" and p["backend"]["service"]["name"] == service
+                    and p["backend"]["service"]["port"] in backends for p in paths),
+                f"route {url} only to {service} on port {port} using Prefix paths")
+
+
+def opencode(docs):
+    opencode_routes(docs)
+    deployment = docs["Deployment opencode/opencode-gateway"]["spec"]
+    pod = deployment["template"]
+    service = docs["Service opencode/opencode-gateway"]["spec"]
+    selector = service.get("selector")
+    require(selector and selector == deployment["selector"]["matchLabels"]
+            and selector.items() <= pod["metadata"]["labels"].items(),
+            "the OpenCode gateway Service must select the OAuth2 Proxy pods")
+    main = {c["name"]: c for c in pod["spec"]["containers"]}["main"]
+    targets = {p["name"] for p in main.get("ports", []) if p["containerPort"] == 4180 and "name" in p}
+    ports = [p for p in service["ports"] if p["port"] == 4180 and p.get("protocol", "TCP") == "TCP"]
+    require(len(ports) == 1 and ports[0].get("targetPort", 4180) in {4180, *targets},
+            "the OAuth2 Proxy Service must forward TCP port 4180 to the gateway")
+    args = main["args"]
+    required = {"--alpha-config=/etc/opencode-access/proxy.yaml", "--redirect-url=" + OPENCODE_CALLBACK,
+                "--authenticated-emails-file=/etc/opencode-access/owner-email"}
+    keys = {arg.partition("=")[0] for arg in required}
+    require({arg for arg in args if arg.partition("=")[0] in keys} == required
+            and not any(arg.startswith(("--skip-auth-", "--email-domain")) for arg in args),
+            "OpenCode must use the Dex callback and owner email file without sign-in exceptions")
+    proxy = yaml.safe_load(docs["ConfigMap opencode/opencode-gateway"]["data"]["proxy.yaml"])
+    providers = proxy["providers"]
+    require(len(providers) == 1 and providers[0]["provider"] == "oidc" and providers[0]["clientID"] == "opencode"
+            and providers[0]["oidcConfig"]["issuerURL"] == DEX
+            and providers[0].get("clientSecretFile") == "/etc/opencode-access/client-secret",
+            "the OpenCode gateway must use the OpenCode client at the Dex issuer")
+    upstreams = proxy["upstreamConfig"]["upstreams"]
+    require(len(upstreams) == 1 and upstreams[0]["uri"] == "http://opencode:4096" and upstreams[0]["path"] == "/",
+            "the OpenCode gateway must proxy only to the OpenCode server")
+    server = docs["Service opencode/opencode"]["spec"]
+    require(server.get("type", "ClusterIP") == "ClusterIP" and not server.get("externalIPs")
+            and any(p["port"] == 4096 and p.get("protocol", "TCP") == "TCP" for p in server["ports"]),
+            "keep the OpenCode server on an internal Service on port 4096")
 
 
 def monitoring(docs):
@@ -238,6 +311,7 @@ def check(repo, docs, base):
         dex(docs)
         gitlab(docs)
         monitoring(docs)
+        opencode(docs)
 
 
 if __name__ == "__main__":

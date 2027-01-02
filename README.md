@@ -1,6 +1,6 @@
 # homeserver-ci
 
-Shared checks for the private `homeserver` repository (Argo CD, cert-manager, Dex, GitLab and monitoring), the games and the website. The applications keep their charts, values and render commands in their own repositories. This repository runs its checks on test manifests and deploys nothing.
+Shared checks for the private `homeserver` repository (Argo CD, cert-manager, Dex, GitLab, monitoring and OpenCode), the games and the website. The applications keep their charts, values and render commands in their own repositories. This repository runs its checks on test manifests and deploys nothing.
 
 ## GitLab CI components
 
@@ -54,6 +54,7 @@ Read [AGENTS.md](AGENTS.md) before making changes. The `template` job uses [the 
 | Render and compare | The PR and its exact base are rendered, each with the render command from its own workflow. Reports compare Kubernetes objects and redact Secret contents. They ask for a manual review when a PR changes its own `prepare` or `render` commands. |
 | Schema validation | kubeconform checks built-in resources and custom resources using the rendered CRDs or public schemas. Missing schemas and incomplete reports fail. |
 | Integration checks | [integrations.py](rules/integrations.py) checks repository-specific expectations, including the cluster, namespace, release name and chart path used by each Application, sign-in callbacks, Prometheus discovery, issuers and game mods. |
+| OpenCode | Both hosts require production TLS on Traefik's `websecure` entry point. The browser at `opencode.tilheini.ch` goes through OAuth2 Proxy on port 4180 with the Dex client, callback and owner email file. Only `/api` and `/auth/connect` on `opencode-app.tilheini.ch` go directly to `opencode:4096` for native app password authentication. |
 | Protected settings | [integrations.py](rules/integrations.py) also rejects these mistakes, whatever the PR declares. Dex signs in only members of the GitHub organization, without local passwords. Argo CD requires a sign-in and its `policy.default` is at most `role:readonly`. Grafana has no anonymous access in `grafana.ini` or `env`. A Deployment with a PersistentVolumeClaim uses `Recreate` and one replica. Game volumes keep `Prune=false,Delete=false` and the games ApplicationSet keeps `preserveResourcesOnDeletion`. Other ways to open access, such as `policy.csv`, extra flags or `envFrom`, only appear in the report. |
 
 Here the [workflow](.github/workflows/helm-template.yaml) compares the [valid fixture](rules/fixtures/valid.yaml) at both revisions. It contains a Widget CRD, a Widget and a Deployment. Their presence is checked explicitly. Python tests and [end-to-end checks](rules/selftest.sh) exercise failures including unknown fields, unavailable schemas, bad base revisions, a render command that hides objects and a synthetic token removed from the latest commit but present in history. Consumer PRs render their actual workloads.
