@@ -23,6 +23,21 @@ def ingress(url, issuer="letsencrypt-prod"):
 
 
 def argocd():
+    docs = argo_sources()
+    server = "https://kubernetes.default.svc"
+    for name in (*integrations.CHARTS, "root"):
+        spec = docs[f"Application argocd/{name}"]["spec"]
+        spec["destination"] = {"server": server, "namespace": "argocd" if name == "root" else name}
+        if name != "root":
+            spec["source"]["helm"] = {"releaseName": name}
+    game = docs["ApplicationSet argocd/games"]["spec"]["template"]
+    game["metadata"] = {"name": "{{.path.basename}}"}
+    game["spec"]["destination"] = {"server": server, "namespace": "{{.path.basename}}"}
+    game["spec"]["source"]["helm"]["releaseName"] = "{{.path.basename}}"
+    return docs
+
+
+def argo_sources():
     source = {"repoURL": GITHUB.format("homeserver-games"), "targetRevision": "main", "path": "charts/{{.path.basename}}",
               "helm": {"valueFiles": ["../../games/{{.path.basename}}/values.yaml"]}}
     git = {"repoURL": GITHUB.format("homeserver-games"), "revision": "main", "directories": [{"path": "games/*"}]}
@@ -99,6 +114,25 @@ class Repositories(unittest.TestCase):
 
     def check(self, repo, docs):
         integrations.check(repo, docs, Path("base.yaml"))
+
+    def test_render_targets_match_the_consumer_workflows(self):
+        docs = argocd()
+        integrations.applications(docs)
+        game = "/ApplicationSet argocd~1games/spec/template"
+        root = "/Application argocd~1root/spec"
+        targets = [f"/Application argocd~1{name}/spec" for name in integrations.CHARTS] + [game + "/spec"]
+        changes = {
+            **{p + "/destination/namespace": "other" for p in targets + [root]},
+            **{p + "/destination/server": "https://other.invalid" for p in targets + [root]},
+            **{p + "/source/helm/releaseName": "other" for p in targets},
+            game + "/metadata/name": "other",
+            root + "/source/helm": {"releaseName": "other"},
+            "/Application argocd~1monitoring/spec/source/helm/valueFiles": ["other.yaml"],
+            "/Application argocd~1dex/spec/sources": [{"path": "other"}],
+        }
+        for path, value in changes.items():
+            with self.subTest(path=path), self.assertRaises(SystemExit):
+                integrations.applications(JsonPointer(path).set(docs, value, inplace=False))
 
     def test_each_single_break_fails(self):
         games_source = "/ApplicationSet argocd~1games/spec/template/spec/source"
