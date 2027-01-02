@@ -16,6 +16,7 @@ CHARTS = {
     "cert-manager": ("homeserver", "cert-manager"),
     "dex": ("homeserver", "dex"),
     "monitoring": ("homeserver", "monitoring"),
+    "opencode": ("homeserver", "opencode"),
     "website": ("homeserver-cv", "chart"),
 }
 ISSUERS = {"letsencrypt-prod": "acme-v02", "letsencrypt-staging": "acme-staging-v02"}

@@ -15,6 +15,7 @@ import integrations
 from jsonpointer import JsonPointer
 
 GITHUB = "https://github.com/Tilusch/{}.git"
+PLATFORM_CHARTS = ("argocd", "cert-manager", "dex", "monitoring", "opencode")
 
 
 def ingress(url, issuer="letsencrypt-prod"):
@@ -25,7 +26,7 @@ def ingress(url, issuer="letsencrypt-prod"):
 def argocd():
     docs = argo_sources()
     server = "https://kubernetes.default.svc"
-    for name in (*integrations.CHARTS, "root"):
+    for name in (*PLATFORM_CHARTS, "website", "root"):
         spec = docs[f"Application argocd/{name}"]["spec"]
         spec["destination"] = {"server": server, "namespace": "argocd" if name == "root" else name}
         if name != "root":
@@ -41,9 +42,11 @@ def argo_sources():
     source = {"repoURL": GITHUB.format("homeserver-games"), "targetRevision": "main", "path": "charts/{{.path.basename}}",
               "helm": {"valueFiles": ["../../games/{{.path.basename}}/values.yaml"]}}
     git = {"repoURL": GITHUB.format("homeserver-games"), "revision": "main", "directories": [{"path": "games/*"}]}
+    sources = {name: ("homeserver", name) for name in PLATFORM_CHARTS}
+    sources.update(website=("homeserver-cv", "chart"), root=("homeserver", "apps"))
     docs = {f"Application argocd/{name}": {"kind": "Application", "spec": {"source": {
         "repoURL": GITHUB.format(repo), "targetRevision": "main", "path": path}}}
-        for name, (repo, path) in {**integrations.CHARTS, "root": ("homeserver", "apps")}.items()}
+        for name, (repo, path) in sources.items()}
     return {**docs, "Ingress argocd/ui": ingress(integrations.ARGO),
             "ApplicationSet argocd/games": {"kind": "ApplicationSet", "spec": {
                 "generators": [{"git": git}], "template": {"spec": {"source": source}},
@@ -102,7 +105,7 @@ class Repositories(unittest.TestCase):
     def setUp(self):
         folder = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(contextlib.chdir(folder))
-        for chart in ("argocd", "cert-manager", "dex", "monitoring", "chart", "charts/vintage-story"):
+        for chart in (*PLATFORM_CHARTS, "chart", "charts/vintage-story"):
             Path(chart).mkdir(parents=True, exist_ok=True)
             Path(chart, "Chart.yaml").touch()
         # In CI the tests see the description of the current pull request.
@@ -141,7 +144,8 @@ class Repositories(unittest.TestCase):
         cases = (
             ("homeserver", homeserver(), {
                 "/Application argocd~1extra": {"kind": "Application"}, "/ApplicationSet argocd~1extra": {"kind": "ApplicationSet"},
-                **{f"/Application argocd~1dex/spec/source/{k}": "other" for k in ("repoURL", "targetRevision", "path")},
+                **{f"/Application argocd~1{name}/spec/source/{k}": "other"
+                   for name in PLATFORM_CHARTS for k in ("repoURL", "targetRevision", "path")},
                 f"{git}/repoURL": "other", f"{git}/revision": "dev", f"{git}/directories": [{"path": "*"}],
                 f"{games_source}/repoURL": "other", f"{games_source}/targetRevision": "dev", f"{games_source}/path": "charts/x",
                 f"{games_source}/helm/valueFiles": [], "/ConfigMap argocd~1argocd-cm/data/url": "https://other",
@@ -185,7 +189,7 @@ class Repositories(unittest.TestCase):
         Path("chart/Chart.yaml").unlink()
         with self.assertRaisesRegex(SystemExit, "chart path"):
             self.check("homeserver-cv", docs)
-        for chart in ("argocd", "cert-manager", "dex", "monitoring"):
+        for chart in PLATFORM_CHARTS:
             Path(chart, "Chart.yaml").unlink()
             with self.subTest(missing=chart), self.assertRaisesRegex(SystemExit, "chart path"):
                 self.check("homeserver", homeserver())

@@ -1,6 +1,6 @@
 # homeserver-ci
 
-Shared checks for the private `homeserver` repository (Argo CD, cert-manager, Dex and monitoring), the games and the website. The applications keep their charts, values and render commands in their own repositories. This repository runs its checks on test manifests and deploys nothing.
+Shared checks for the private `homeserver` repository (Argo CD, cert-manager, Dex, monitoring and OpenCode), the games and the website. The applications keep their charts, values and render commands in their own repositories. This repository runs its checks on test manifests and deploys nothing.
 
 ## Rules
 
