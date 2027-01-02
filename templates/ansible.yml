@@ -1,0 +1,32 @@
+spec:
+  description: Test the k3s playbook, upgrade and rollback on a disposable VM.
+  component: [sha]
+  inputs:
+    project:
+      description: Path of the homeserver-ci mirror on this GitLab instance.
+      default: Tilusch/homeserver-ci
+    stage:
+      default: test
+---
+include:
+  - local: /.gitlab/runner.yml
+
+ansible:
+  extends: .homeserver-vm
+  stage: $[[ inputs.stage ]]
+  variables:
+    CHECKER_PROJECT: $[[ inputs.project ]]
+    CHECKER_SHA: $[[ component.sha ]]
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes:
+        - .github/workflows/ansible.yaml
+        - .gitlab-ci.yml
+        - ansible/**/*
+        - tests/k3s/require-vm.sh
+  script:
+    - mise trust "$CI_PROJECT_DIR/ansible/mise.toml"
+    - mise -C ansible install
+    - mise -C ansible run test
+    - mise -C ansible exec -- tests/server.sh

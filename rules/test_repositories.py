@@ -15,7 +15,7 @@ import integrations
 from jsonpointer import JsonPointer
 
 GITHUB = "https://github.com/Tilusch/{}.git"
-PLATFORM_CHARTS = ("argocd", "cert-manager", "dex", "monitoring", "opencode")
+PLATFORM_CHARTS = ("argocd", "cert-manager", "dex", "gitlab", "monitoring", "opencode")
 
 
 def ingress(url, issuer="letsencrypt-prod"):
@@ -132,7 +132,15 @@ def opencode():
 
 
 def homeserver():
-    return {**argocd(), **dex(), **issuers(), **opencode(), "Ingress monitoring/grafana": ingress(integrations.GRAFANA), **MONITORING}
+    web = ingress(integrations.GITLAB)
+    web["spec"]["tls"] = [{"hosts": ["gitlab.tilheini.ch"], "secretName": "gitlab-tls"}]
+    pod = {"automountServiceAccountToken": False, "containers": [], "volumes": [{"persistentVolumeClaim": {"claimName": "gitlab"}}]}
+    return {**argocd(), **dex(), **issuers(), **opencode(), "Ingress monitoring/grafana": ingress(integrations.GRAFANA), **MONITORING,
+            "Ingress gitlab/gitlab": web,
+            "PersistentVolumeClaim gitlab/gitlab": {"kind": "PersistentVolumeClaim", "metadata": {
+                "annotations": {"argocd.argoproj.io/sync-options": "Prune=false,Delete=false"}}},
+            "Deployment gitlab/gitlab": {"kind": "Deployment", "spec": {
+                "strategy": {"type": "Recreate"}, "template": {"spec": pod}}}}
 
 
 class Repositories(unittest.TestCase):
@@ -252,6 +260,12 @@ class Repositories(unittest.TestCase):
                 "/ConfigMap argocd~1argocd-cmd-params-cm/data/server.disable.auth": "true",
                 "/Ingress argocd~1ui/spec/rules": [], "/Ingress dex~1dex/spec/rules": [], "/Ingress monitoring~1grafana/spec/rules": [],
                 "/Ingress opencode~1opencode" + issuer: "letsencrypt-staging",
+                "/Application argocd~1gitlab/spec/source/path": "other",
+                "/Ingress gitlab~1gitlab" + issuer: "letsencrypt-staging",
+                "/Ingress gitlab~1gitlab/spec/rules": [], "/Ingress gitlab~1gitlab/spec/tls": [],
+                "/PersistentVolumeClaim gitlab~1gitlab/metadata/annotations": {},
+                "/Deployment gitlab~1gitlab/spec/template/spec/volumes": [],
+                "/Deployment gitlab~1gitlab/spec/template/spec/automountServiceAccountToken": True,
                 "/Ingress dex~1dex" + issuer: "letsencrypt-staging"}),
             ("homeserver", homeserver(), {"/ConfigMap argocd~1argocd-cm/data/oidc.config": "{clientID: argocd, issuer: other}"}),
             ("homeserver", homeserver(), {f"/ClusterIssuer -~1{name}/spec/acme/server": "https://other" for name in integrations.ISSUERS}),

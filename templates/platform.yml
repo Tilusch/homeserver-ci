@@ -1,0 +1,41 @@
+spec:
+  description: Test monitoring, discovery and network policies on disposable k3s.
+  component: [sha]
+  inputs:
+    project:
+      description: Path of the homeserver-ci mirror on this GitLab instance.
+      default: Tilusch/homeserver-ci
+    stage:
+      default: test
+---
+include:
+  - local: /.gitlab/runner.yml
+
+platform:
+  extends: .homeserver-vm
+  stage: $[[ inputs.stage ]]
+  variables:
+    CHECKER_PROJECT: $[[ inputs.project ]]
+    CHECKER_SHA: $[[ component.sha ]]
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes:
+        - .github/workflows/platform.yaml
+        - .github/workflows/helm-template.yaml
+        - .gitlab-ci.yml
+        - tests/k3s/**/*
+        - ansible/roles/k3s/defaults/main.yaml
+        - apps/**/*
+        - lib/**/*
+        - "*/Chart.*"
+        - "*/values*.yaml"
+        - "*/values.schema.json"
+        - "*/templates/**/*"
+        - "*/files/**/*"
+  script:
+    - |
+      python3 -B -m unittest discover -s tests/k3s -v
+      ln -sT "$checker" .platform-tools
+      export BASE_SHA=${CI_MERGE_REQUEST_PIPELINE_BASE_SHA:-${CI_MERGE_REQUEST_TARGET_BRANCH_SHA:-${CI_MERGE_REQUEST_DIFF_BASE_SHA:-HEAD}}}
+      mise -C "$checker/rules" exec -- bash -ec 'cd "$CI_PROJECT_DIR" && bash tests/k3s/platform.sh'
