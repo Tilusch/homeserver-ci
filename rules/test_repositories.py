@@ -61,9 +61,12 @@ def github(*orgs, callback=integrations.DEX + "/callback"):
     return {"type": "github", "config": {"redirectURI": callback, "orgs": [{"name": name} for name in orgs]}}
 
 
-def dex(**change):
+def dex(opencode=None, **change):
+    clients = [{"id": k, "redirectURIs": sorted(v)} for k, v in integrations.CALLBACKS.items() if k != "opencode"]
+    clients.append({"id": "opencode", "secretEnv": "OPENCODE_CLIENT_SECRET",
+                    "redirectURIs": ["https://opencode.tilheini.ch/oauth2/callback"], **(opencode or {})})
     config = {"issuer": integrations.DEX,
-              "staticClients": [{"id": k, "redirectURIs": sorted(v)} for k, v in integrations.CALLBACKS.items()],
+              "staticClients": clients,
               "connectors": [github(integrations.ORG)], **change}
     data = {"config.yaml": base64.b64encode(json.dumps(config).encode())}
     return {"Secret dex/dex": {"kind": "Secret", "data": data}, "Ingress dex/dex": ingress(integrations.DEX)}
@@ -97,8 +100,31 @@ MONITORING = {
 }
 
 
+def opencode():
+    host = "opencode.tilheini.ch"
+    route = ingress("https://" + host)
+    route["spec"]["tls"] = [{"hosts": [host]}]
+    backend = {"name": "opencode-gateway", "port": {"number": 4180}}
+    route["spec"]["rules"][0]["http"] = {"paths": [{"path": "/", "pathType": "Prefix", "backend": {"service": backend}}]}
+    labels = {"app": "opencode-gateway"}
+    main = {"name": "main", "ports": [{"name": "http", "containerPort": 4180}],
+            "args": ["--alpha-config=/etc/opencode-access/proxy.yaml", "--authenticated-emails-file=/etc/opencode-access/owner-email",
+                     "--redirect-url=https://opencode.tilheini.ch/oauth2/callback"]}
+    proxy = {"providers": [{"provider": "oidc", "clientID": "opencode", "clientSecretFile": "/etc/opencode-access/client-secret",
+                            "oidcConfig": {"issuerURL": integrations.DEX}}],
+             "upstreamConfig": {"upstreams": [{"uri": "http://opencode:4096", "path": "/"}]}}
+    return {"Ingress opencode/opencode": route,
+            "ConfigMap opencode/opencode-gateway": {"kind": "ConfigMap", "data": {"proxy.yaml": json.dumps(proxy)}},
+            "Service opencode/opencode": {"kind": "Service", "metadata": {"name": "opencode"},
+                "spec": {"type": "ClusterIP", "ports": [{"port": 4096}]}},
+            "Deployment opencode/opencode-gateway": {"kind": "Deployment", "spec": {"selector": {"matchLabels": labels},
+                "template": {"metadata": {"labels": labels}, "spec": {"containers": [main]}}}},
+            "Service opencode/opencode-gateway": {"kind": "Service", "metadata": {"name": "opencode-gateway"},
+                "spec": {"selector": labels, "ports": [{"port": 4180, "name": "http", "targetPort": 4180}]}}}
+
+
 def homeserver():
-    return {**argocd(), **dex(), **issuers(), "Ingress monitoring/grafana": ingress(integrations.GRAFANA), **MONITORING}
+    return {**argocd(), **dex(), **issuers(), **opencode(), "Ingress monitoring/grafana": ingress(integrations.GRAFANA), **MONITORING}
 
 
 class Repositories(unittest.TestCase):
@@ -137,6 +163,46 @@ class Repositories(unittest.TestCase):
             with self.subTest(path=path), self.assertRaises(SystemExit):
                 integrations.applications(JsonPointer(path).set(docs, value, inplace=False))
 
+    def test_opencode_requires_the_gateway_on_every_path(self):
+        docs = homeserver()
+        route = "/Ingress opencode~1opencode/spec"
+        paths = route + "/rules/0/http/paths"
+        service = "/Service opencode~1opencode-gateway/spec"
+        args = "/Deployment opencode~1opencode-gateway/spec/template/spec/containers/0/args"
+        direct = {"service": {"name": "opencode", "port": {"number": 4096}}}
+        changes = {
+            route + "/tls": [], route + "/defaultBackend": direct,
+            paths + "/0/backend": direct, paths + "/0/backend/service/port": {"number": 4096},
+            paths + "/-": {"path": "/api", "pathType": "Prefix", "backend": direct},
+            "/Ingress opencode~1other": ingress("https://other"), "/Ingress other~1alternate": ingress(integrations.OPENCODE),
+            "/Service opencode~1opencode/spec/type": "LoadBalancer", "/Service opencode~1opencode/spec/ports/0/port": 8080,
+            service + "/selector": {"app": "opencode"}, service + "/ports/0/targetPort": 4096,
+            service + "/ports/0/port": 4096, args + "/-": "--skip-auth-route=^/",
+            **{args + f"/{index}": "--other" for index in range(3)},
+        }
+        self.check("homeserver", docs)
+        for pointer, value in changes.items():
+            with self.subTest(pointer=pointer), self.assertRaises(SystemExit):
+                self.check("homeserver", JsonPointer(pointer).set(docs, value, inplace=False))
+        JsonPointer(paths + "/0/backend/service/port").set(docs, {"name": "http"})
+        JsonPointer(service + "/ports/0/targetPort").set(docs, "http")
+        self.check("homeserver", docs)
+
+    def test_opencode_gateway_matches_the_dex_issuer_and_internal_service(self):
+        docs = homeserver()
+        data = docs["ConfigMap opencode/opencode-gateway"]["data"]
+        proxy = json.loads(data["proxy.yaml"])
+        changes = {
+            "/providers/0/oidcConfig/issuerURL": "https://other", "/providers/0/clientID": "grafana",
+            "/providers/0/clientSecretFile": "/other", "/providers/0/provider": "github",
+            "/upstreamConfig/upstreams/0/uri": "http://opencode-worker:8090", "/upstreamConfig/upstreams/0/path": "/other",
+            "/upstreamConfig/upstreams/-": {"uri": "http://other", "path": "/api"},
+        }
+        for pointer, value in changes.items():
+            data["proxy.yaml"] = json.dumps(JsonPointer(pointer).set(proxy, value, inplace=False))
+            with self.subTest(pointer=pointer), self.assertRaises(SystemExit):
+                self.check("homeserver", docs)
+
     def test_each_single_break_fails(self):
         games_source = "/ApplicationSet argocd~1games/spec/template/spec/source"
         git = "/ApplicationSet argocd~1games/spec/generators/0/git"
@@ -154,6 +220,7 @@ class Repositories(unittest.TestCase):
                 "/ConfigMap argocd~1argocd-cm/data/users.anonymous.enabled": "true",
                 "/ConfigMap argocd~1argocd-cmd-params-cm/data/server.disable.auth": "true",
                 "/Ingress argocd~1ui/spec/rules": [], "/Ingress dex~1dex/spec/rules": [], "/Ingress monitoring~1grafana/spec/rules": [],
+                "/Ingress opencode~1opencode" + issuer: "letsencrypt-staging",
                 "/Ingress dex~1dex" + issuer: "letsencrypt-staging"}),
             ("homeserver", homeserver(), {"/ConfigMap argocd~1argocd-cm/data/oidc.config": "{clientID: argocd, issuer: other}"}),
             ("homeserver", homeserver(), {f"/ClusterIssuer -~1{name}/spec/acme/server": "https://other" for name in integrations.ISSUERS}),
@@ -173,6 +240,8 @@ class Repositories(unittest.TestCase):
                 "/PersistentVolumeClaim -~1world/metadata/annotations": {"argocd.argoproj.io/sync-options": "Prune=false"}}),
             *(("homeserver", homeserver(), {"/Secret dex~1dex": dex(**change)["Secret dex/dex"]}) for change in (
                 {"issuer": "https://other"}, {"enablePasswordDB": True}, {"staticPasswords": [{"email": "a@example.org"}]},
+                {"opencode": {"redirectURIs": ["https://other"]}}, {"opencode": {"secretEnv": "OTHER"}},
+                {"opencode": {"public": True}},
                 {"connectors": [github(integrations.ORG, callback="https://other")]}, {"connectors": [github()]},
                 {"connectors": [github(integrations.ORG, "other")]},
                 {"connectors": [github(integrations.ORG), {"type": "gitea", "config": {"orgs": [{"name": integrations.ORG}]}}]})),
